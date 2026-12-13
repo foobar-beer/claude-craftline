@@ -1,0 +1,11 @@
+{
+  "$schema": "https://code.claude.com/schemas/plugin.json",
+  "name": "craftline",
+  "version": "0.1.0",
+  "description": "Software-craftsmanship operating model for Claude Code: work-state gates, cross-model review and the hooks that make disciplined, well-crafted delivery the default. Built on the neoize knowledge graph.",
+  "author": { "name": "Jakub Stonavsky", "url": "https://foobar.beer" },
+  "homepage": "https://github.com/foobar-beer/craftline",
+  "repository": "https://github.com/foobar-beer/craftline",
+  "license": "MIT",
+  "keywords": ["claude-code", "hooks", "enforcement", "operating-model", "governance"]
+}

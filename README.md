@@ -1,0 +1,74 @@
+# craftline
+
+A software-craftsmanship operating model for Claude Code.
+
+Craftline makes disciplined delivery the default. A session frames its work as tasks with acceptance
+criteria, builds and reviews through subagents on different models, then reaches DONE only through a gate
+that refuses a self-report. The standing rules are re-injected so they survive compaction. A set of
+engineering hooks turn the load-bearing rules into deterministic guards rather than advisory context.
+
+It is built on the [neoize](https://github.com/foobar-beer/claude-neoize) knowledge graph, which holds the
+work-state and the gate. It pairs with plainvoice for writing: craftline's content commands delegate the
+authoring and the reading audit to plainvoice when it is installed.
+
+## What it gives you
+
+- **A gated DONE.** `wf done` refuses to mark a task done unless every acceptance criterion has evidence,
+  the diff scan is clean, the tests pass and a passing review from a different model exists. On a bigger or
+  high-risk task it also requires an external second opinion. A refusal writes nothing and lists every gap.
+- **Cross-model review.** The implementer and the reviewer run on different model families, so the passing
+  review is a genuine second read rather than the author grading their own work.
+- **A disposable lead.** One lead session owns a stream. Its whole state lives in the graph, so a killed or
+  compacted lead resumes with no loss.
+- **Standing rules that survive compaction.** The universal craftsmanship rules are re-injected at every
+  session start, most importantly after a compaction, so a rule never quietly expires out of context.
+- **Engineering guards.** PreToolUse hooks refuse a direct push to the default branch, a direct Cypher
+  write to work-state, a configured set of dangerous commands and a write to a protected path.
+
+## Requirements
+
+- [neoize](https://github.com/foobar-beer/claude-neoize), which provides the knowledge graph, the `wf`
+  CLI and the DONE gate craftline drives.
+- plainvoice (optional), for the writing path. Craftline's core works without it; only the content
+  commands need it, which skip cleanly when it is absent.
+
+## Install
+
+Add the marketplace, then install the plugin:
+
+```
+/plugin marketplace add foobar-beer/craftline
+/plugin install craftline@craftline
+```
+
+Install neoize the same way if you have not already. Restart the session so the hooks and agents load.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/init-session` | Where did I leave off: branch and dirty state across repos, open PRs, in-flight tickets and work-state |
+| `/init-stream` | Enter stream mode: become the lead, frame the tasks and acceptance criteria, drive the build-review-gate loop |
+| `/wrap-session` | End of session: record what shipped, update durable rules, save memory |
+| `/cleanup-session` | Optional tidy before ending a session |
+| `/create-content` | Run a writing task through the loop, delegating the authoring to plainvoice |
+| `/audit-content` | Gate a writing task on plainvoice's independent reading audit |
+
+## Agents
+
+The lead spawns these at nesting depth 1: `implementer`, `reviewer`, `graph-researcher`, `test-runner` and
+`docs`. The reviewer runs on a different model family from the implementer so the gate's cross-model pass is
+real. See [`docs/agents-and-models.md`](docs/agents-and-models.md) for the roster and the tool scoping.
+
+## How it fits together
+
+- **neoize** owns the graph, the work-state nodes and the `wf` gate.
+- **craftline** owns the operating model: the lead, the subagent roster, the session commands, the
+  standing-rules injection and the engineering guard hooks.
+- **plainvoice** owns writing: the style contract, the authoring process and the independent reading audit.
+
+The full architecture is in [`docs/DESIGN.md`](docs/DESIGN.md).
+
+## License
+
+MIT.

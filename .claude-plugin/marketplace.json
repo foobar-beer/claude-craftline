@@ -1,0 +1,15 @@
+{
+  "name": "craftline",
+  "description": "Software-craftsmanship operating model for Claude Code: gates, cross-model review and disciplined delivery.",
+  "owner": {
+    "name": "Jakub Stonavsky",
+    "url": "https://foobar.beer"
+  },
+  "plugins": [
+    {
+      "name": "craftline",
+      "source": "./",
+      "description": "The craftsmanship operating model: work-state gates, cross-model review, standing-rule injection and the engineering hooks that keep delivery disciplined. Built on neoize; pairs with plainvoice for writing."
+    }
+  ]
+}

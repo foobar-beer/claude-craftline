@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""craftline-backup - snapshot everything the craftline operating model needs to be restored.
+
+Back up the graph source, the Claude config and the per-project configs, so the whole setup has a
+one-command rollback. This writes a self-contained, timestamped snapshot and changes nothing on the live
+machine: it only reads and copies. It does NOT push (unlike `wf backup`), so running it has no outward
+effect.
+
+What the graph actually is matters here. The Neo4j container is a rebuildable projection: the authoritative
+work-state lives as JSON under ~/.neoize, the lessons and structure are authored files in the plugin and
+dev-toolbox repos, and the shared layer lives under ~/.neoize too. So the graph is backed up by snapshotting
+those source files (after refreshing the work-state export), not by dumping the database.
+
+Captured, each into its own subdirectory of the snapshot:
+  neoize-home/     a copy of ~/.neoize (work-state JSON + shared layer), its .git omitted
+  claude-config/   ~/.claude/settings.json and the plugin install state (the version pin)
+  toolbox-configs/ every discovered per-machine .claude/settings.local.json under ~/Git (and its .bak)
+  version-pin.txt  each installed plugin with its version and gitCommitSha, the durable pin to roll back to
+  MANIFEST.txt     what was captured, when, on which host, with the plugin repo HEADs
+  plugin-cache.tar.gz  (only with --with-cache) the installed plugin code, for an offline restore
+
+Fails loudly: a missing REQUIRED source (the Claude config, the plugin install state) is an error and a
+nonzero exit, never a silent skip. A missing optional source is reported and the snapshot continues.
+"""
+import argparse
+import datetime
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+
+HOME = os.path.expanduser("~")
+CLAUDE_DIR = os.path.join(HOME, ".claude")
+NEOIZE_HOME = os.path.join(HOME, ".neoize")
+PLUGINS_DIR = os.path.join(CLAUDE_DIR, "plugins")
+INSTALLED = os.path.join(PLUGINS_DIR, "installed_plugins.json")
+MARKETPLACES = os.path.join(PLUGINS_DIR, "known_marketplaces.json")
+SETTINGS = os.path.join(CLAUDE_DIR, "settings.json")
+
+
+def _ts():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+class Report:
+    """Collects what happened so the run ends with an honest summary and the right exit code."""
+    def __init__(self, quiet):
+        self.quiet = quiet
+        self.lines = []
+        self.errors = []
+
+    def ok(self, msg):
+        self.lines.append(("ok", msg))
+        if not self.quiet:
+            print(f"  ok    {msg}")
+
+    def skip(self, msg):
+        self.lines.append(("skip", msg))
+        if not self.quiet:
+            print(f"  skip  {msg}")
+
+    def error(self, msg):
+        self.lines.append(("ERROR", msg))
+        self.errors.append(msg)
+        print(f"  ERROR {msg}", file=sys.stderr)
+
+
+def _copy_file(src, dst_dir, report, required=False):
+    if not os.path.isfile(src):
+        (report.error if required else report.skip)(
+            f"{'required ' if required else ''}file not found: {src}")
+        return False
+    os.makedirs(dst_dir, exist_ok=True)
+    shutil.copy2(src, os.path.join(dst_dir, os.path.basename(src)))
+    report.ok(f"copied {src}")
+    return True
+
+
+def _known_products():
+    """Every product that already has a work-state export under ~/.neoize/workstate, so each one is
+    refreshed from the live graph, not just the product the current directory resolves to. wf has no
+    list-products command, so the existing export filenames are the product list. A brand-new product
+    with no prior export is not known here; its first export must be taken from its own directory."""
+    wsdir = os.path.join(NEOIZE_HOME, "workstate")
+    if not os.path.isdir(wsdir):
+        return []
+    return sorted({os.path.splitext(f)[0] for f in os.listdir(wsdir) if f.endswith(".json")})
+
+
+def _refresh_workstate(report):
+    """Refresh ~/.neoize/workstate from the live graph before we copy it. `wf export` is product-scoped,
+    so a single run would refresh only the product the current directory resolves to and leave every other
+    product's export as of its last run. We enumerate the graph's products and export each, and say plainly
+    what was and was not refreshed. Best effort: if wf or the graph is unavailable, the existing exports in
+    ~/.neoize are still captured, and that is reported rather than passed over in silence."""
+    wf = shutil.which("wf")
+    if not wf:
+        report.skip("wf not on PATH: ~/.neoize work-state is not refreshed; the last exports are captured")
+        return
+    products = _known_products()
+    if not products:
+        try:
+            r = subprocess.run([wf, "export"], capture_output=True, text=True, timeout=60)
+            tail = (r.stdout.strip().splitlines() or ["(no output)"])[-1]
+            report.skip("could not enumerate graph products; refreshed only the current product: " + tail)
+        except Exception as e:
+            report.skip(f"wf export could not run ({e}); the last exports in ~/.neoize are captured")
+        return
+    refreshed = []
+    for prod in products:
+        try:
+            r = subprocess.run([wf, "export"], capture_output=True, text=True, timeout=60,
+                               env={**os.environ, "NEOIZE_PRODUCT": prod})
+            if r.returncode == 0:
+                refreshed.append(prod)
+            else:
+                report.skip(f"wf export did not succeed for product '{prod}'; its last export is captured")
+        except Exception as e:
+            report.skip(f"wf export could not run for product '{prod}' ({e}); its last export is captured")
+    if refreshed:
+        report.ok(f"refreshed work-state export for {len(refreshed)} product(s): {', '.join(refreshed)}")
+
+
+def _copy_tree_no_git(src, dst, report, label, required=False):
+    if not os.path.isdir(src):
+        (report.error if required else report.skip)(
+            f"{'required ' if required else ''}directory not found: {src}")
+        return
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git"))
+    report.ok(f"copied {label} ({src}) without .git")
+
+
+def _version_pin(dst_dir, report):
+    if not os.path.isfile(INSTALLED):
+        report.error(f"required plugin install state not found: {INSTALLED}")
+        return
+    os.makedirs(dst_dir, exist_ok=True)
+    data = json.load(open(INSTALLED, encoding="utf-8"))
+    rows = []
+    for name, entries in (data.get("plugins") or {}).items():
+        for e in entries:
+            rows.append((name, e.get("version", "?"), e.get("gitCommitSha", "?"), e.get("installPath", "?")))
+    with open(os.path.join(dst_dir, "version-pin.txt"), "w", encoding="utf-8") as fh:
+        fh.write("# Plugin version pin: restore installed_plugins.json, or reinstall each at its gitCommitSha.\n")
+        for name, ver, sha, path in rows:
+            fh.write(f"{name}\t{ver}\t{sha}\t{path}\n")
+    report.ok(f"wrote version pin for {len(rows)} plugin install(s)")
+
+
+def _discover_toolbox_configs(dst_dir, report):
+    patterns = [os.path.join(HOME, "Git", "*", ".claude", "settings.local.json"),
+                os.path.join(HOME, "Git", "*", "*", ".claude", "settings.local.json")]
+    found = sorted({p for pat in patterns for p in glob.glob(pat)})
+    if not found:
+        report.skip("no per-machine .claude/settings.local.json found under ~/Git")
+        return
+    for src in found:
+        rel = os.path.relpath(src, os.path.join(HOME, "Git"))
+        proj = rel.split(os.sep + ".claude")[0].replace(os.sep, "__")
+        d = os.path.join(dst_dir, proj)
+        os.makedirs(d, exist_ok=True)
+        shutil.copy2(src, os.path.join(d, "settings.local.json"))
+        bak = src + ".bak"
+        if os.path.isfile(bak):
+            shutil.copy2(bak, os.path.join(d, "settings.local.json.bak"))
+        report.ok(f"copied toolbox config {rel}")
+
+
+def _plugin_repo_heads():
+    """Record the git HEAD of every installed plugin that is a working checkout, derived from the install
+    state's installPath rather than any hardcoded location, so the manifest is correct on any machine."""
+    heads = []
+    if not os.path.isfile(INSTALLED):
+        return heads
+    try:
+        data = json.load(open(INSTALLED, encoding="utf-8"))
+    except Exception:
+        return heads
+    seen = set()
+    for name, entries in (data.get("plugins") or {}).items():
+        for e in entries:
+            path = e.get("installPath")
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            if os.path.isdir(os.path.join(path, ".git")):
+                r = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True)
+                heads.append(f"{name}: {r.stdout.strip() or 'unknown'}")
+    return heads
+
+
+def _with_cache(out, report):
+    cache = os.path.join(PLUGINS_DIR, "cache")
+    if not os.path.isdir(cache):
+        report.skip("plugin cache dir not found, nothing to archive")
+        return
+    tgz = os.path.join(out, "plugin-cache.tar.gz")
+    with tarfile.open(tgz, "w:gz") as tar:
+        tar.add(cache, arcname="cache")
+    report.ok(f"archived plugin cache to {os.path.basename(tgz)}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Snapshot the craftline operating model for a one-command rollback.")
+    ap.add_argument("--out", help="snapshot directory (default: ~/.claude-craftline-backups/<timestamp>)")
+    ap.add_argument("--refresh", action="store_true",
+                    help="first run `wf export` for every known product so the snapshot matches the live "
+                         "graph (spawns one docker exec per product, slower)")
+    ap.add_argument("--with-cache", action="store_true",
+                    help="also archive the installed plugin code (~/.claude/plugins/cache), larger")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args()
+
+    out = args.out or os.path.join(HOME, ".claude-craftline-backups", _ts())
+    if os.path.exists(out) and os.listdir(out):
+        print(f"craftline-backup: refusing to write into a non-empty directory: {out}", file=sys.stderr)
+        return 2
+    os.makedirs(out, exist_ok=True)
+    report = Report(args.quiet)
+    if not args.quiet:
+        print(f"craftline-backup: writing snapshot to {out}")
+
+    # 1. graph source: copy the neoize home (work-state + shared). With --refresh, re-export each known
+    #    product from the live graph first; by default take ~/.neoize as the per-product backups left it.
+    if args.refresh:
+        _refresh_workstate(report)
+    else:
+        report.skip("work-state captured from ~/.neoize as-is; pass --refresh to re-export each product first")
+    _copy_tree_no_git(NEOIZE_HOME, os.path.join(out, "neoize-home"), report, "neoize home", required=False)
+
+    # 2. Claude config and the plugin install state (the version pin). The install state is required:
+    #    without it a rollback cannot re-pin the plugin versions.
+    _copy_file(SETTINGS, os.path.join(out, "claude-config"), report, required=False)
+    _copy_file(INSTALLED, os.path.join(out, "claude-config"), report, required=True)
+    _copy_file(MARKETPLACES, os.path.join(out, "claude-config"), report, required=False)
+    _version_pin(out, report)
+
+    # 3. per-machine dev-toolbox configs (gitignored, so not recoverable from any repo).
+    _discover_toolbox_configs(os.path.join(out, "toolbox-configs"), report)
+
+    # 4. optional: the installed plugin code, for an offline restore without a reinstall.
+    if args.with_cache:
+        _with_cache(out, report)
+
+    # 5. manifest.
+    with open(os.path.join(out, "MANIFEST.txt"), "w", encoding="utf-8") as fh:
+        fh.write(f"craftline-backup snapshot\ncreated: {_ts()}\nhost: {os.uname().nodename}\n\n")
+        fh.write("plugin repo HEADs:\n")
+        for h in _plugin_repo_heads():
+            fh.write(f"  {h}\n")
+        fh.write("\nsteps:\n")
+        for kind, msg in report.lines:
+            fh.write(f"  {kind:<5} {msg}\n")
+    report.ok("wrote MANIFEST.txt")
+
+    if report.errors:
+        print(f"\ncraftline-backup: FAILED with {len(report.errors)} error(s); the snapshot is incomplete.",
+              file=sys.stderr)
+        return 1
+    print(f"\ncraftline-backup: snapshot complete at {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

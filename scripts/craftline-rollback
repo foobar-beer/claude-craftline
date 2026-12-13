@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""craftline-rollback - restore an craftline-backup snapshot, so the whole operating model has a one-command rollback.
+
+Rollout step of the design: a one-command rollback of the whole setup (restore configs, restore the graph
+snapshot, pin the Neoize version). This restores a snapshot that `craftline-backup` wrote.
+
+Safe by construction. It is a DRY RUN by default: with no --confirm it prints exactly what it would do and
+changes nothing. With --confirm it first takes a fresh craftline-backup of the CURRENT state (so the rollback is
+itself reversible), then restores, stopping loudly on the first failure rather than leaving a half-restored
+machine. Because it overwrites the live ~/.claude config, the live ~/.neoize and the live Neo4j projection,
+it is meant to be run by the machine's owner, deliberately, not by an agent in passing.
+
+Restore order:
+  1. Claude config   claude-config/ back to ~/.claude (this re-pins the plugin versions)
+  2. neoize home     neoize-home/ back to ~/.neoize (.git preserved), restoring work-state JSON and shared
+  3. projection      `neoize apply`, then `wf import` for each product under neoize-home/workstate
+  4. toolbox configs each toolbox-configs/<project>/settings.local.json back under ~/Git
+  5. plugin code     extract plugin-cache.tar.gz if present, else print the reinstall pins
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+
+HOME = os.path.expanduser("~")
+CLAUDE_DIR = os.path.join(HOME, ".claude")
+PLUGINS_DIR = os.path.join(CLAUDE_DIR, "plugins")
+NEOIZE_HOME = os.path.join(HOME, ".neoize")
+GIT_ROOT = os.path.join(HOME, "Git")
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class Planner:
+    """Records each step as (describe, run). A dry run prints the descriptions; --confirm runs them."""
+    def __init__(self, confirm, quiet):
+        self.confirm = confirm
+        self.quiet = quiet
+        self.steps = []
+
+    def add(self, describe, run):
+        self.steps.append((describe, run))
+
+    def execute(self):
+        for i, (describe, run) in enumerate(self.steps, 1):
+            print(f"{'RUN ' if self.confirm else 'PLAN'} {i}. {describe}")
+            if not self.confirm:
+                continue
+            try:
+                run()
+            except Exception as e:
+                print(f"\ncraftline-rollback: STOPPED at step {i} ({describe}): {e}", file=sys.stderr)
+                print("The machine is partly restored. Fix the cause, then re-run from the same snapshot.",
+                      file=sys.stderr)
+                return 1
+        return 0
+
+
+def _restore_file(src, dst):
+    if not os.path.isfile(src):
+        raise FileNotFoundError(f"snapshot is missing {src}")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+
+
+def _restore_tree_into(src_dir, dst_dir):
+    """Copy each entry of src_dir into dst_dir, overwriting those entries and leaving the rest (so
+    ~/.neoize/.git, which the snapshot omits, is preserved)."""
+    for name in os.listdir(src_dir):
+        s = os.path.join(src_dir, name)
+        d = os.path.join(dst_dir, name)
+        if os.path.isdir(s):
+            if os.path.isdir(d):
+                shutil.rmtree(d)
+            shutil.copytree(s, d)
+        else:
+            _restore_file(s, d)
+
+
+def _import_products(snap):
+    wsdir = os.path.join(snap, "neoize-home", "workstate")
+    wf = shutil.which("wf")
+    if not wf:
+        raise RuntimeError("wf not on PATH; cannot import work-state into the graph")
+    if not os.path.isdir(wsdir):
+        print("    (no work-state exports in the snapshot, nothing to import)")
+        return
+    r = subprocess.run([shutil.which("neoize") or "neoize", "apply"], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("neoize apply failed: " + (r.stderr or r.stdout).strip())
+    for f in sorted(os.listdir(wsdir)):
+        if not f.endswith(".json"):
+            continue
+        product = os.path.splitext(f)[0]
+        r = subprocess.run([wf, "import", "--file", os.path.join(wsdir, f)],
+                           capture_output=True, text=True, env={**os.environ, "NEOIZE_PRODUCT": product})
+        if r.returncode != 0:
+            raise RuntimeError(f"wf import failed for product '{product}': " + (r.stderr or r.stdout).strip())
+
+
+def _restore_toolbox(snap):
+    tdir = os.path.join(snap, "toolbox-configs")
+    if not os.path.isdir(tdir):
+        return
+    for proj in sorted(os.listdir(tdir)):
+        src = os.path.join(tdir, proj, "settings.local.json")
+        if not os.path.isfile(src):
+            continue
+        dst = os.path.join(GIT_ROOT, proj.replace("__", os.sep), ".claude", "settings.local.json")
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+
+
+def _restore_plugin_cache(snap):
+    tgz = os.path.join(snap, "plugin-cache.tar.gz")
+    if os.path.isfile(tgz):
+        with tarfile.open(tgz, "r:gz") as tar:
+            tar.extractall(PLUGINS_DIR)
+        return
+    pin = os.path.join(snap, "version-pin.txt")
+    print("    no plugin-cache.tar.gz in the snapshot; reinstall each plugin at its pinned commit:")
+    if os.path.isfile(pin):
+        for line in open(pin, encoding="utf-8"):
+            if line.strip() and not line.startswith("#"):
+                name, ver, sha = (line.split("\t") + ["", "", ""])[:3]
+                print(f"      {name}  version {ver}  commit {sha}")
+
+
+def _safety_snapshot():
+    out = os.path.join(HOME, ".claude-craftline-backups", "pre-rollback-safety")
+    backup = os.path.join(HERE, "craftline-backup")
+    # A timestamped subdir avoids clashing with an existing safety snapshot.
+    import datetime
+    out = os.path.join(out, datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
+    r = subprocess.run([sys.executable, backup, "--out", out, "--quiet"], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("safety backup failed, refusing to roll back: " + (r.stderr or r.stdout).strip())
+    print(f"    safety snapshot of the current state: {out}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Restore an craftline-backup snapshot (dry run unless --confirm).")
+    ap.add_argument("--from", dest="snap", required=True, help="a snapshot directory written by craftline-backup")
+    ap.add_argument("--confirm", action="store_true", help="actually restore (default is a dry run)")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args()
+
+    snap = os.path.abspath(args.snap)
+    required = os.path.join(snap, "claude-config", "installed_plugins.json")
+    if not os.path.isfile(required):
+        print(f"craftline-rollback: {snap} does not look like an craftline-backup snapshot "
+              f"(missing {os.path.relpath(required, snap)})", file=sys.stderr)
+        return 2
+
+    mode = "RESTORING" if args.confirm else "DRY RUN (nothing will change; pass --confirm to restore)"
+    print(f"craftline-rollback: {mode} from {snap}\n")
+
+    p = Planner(args.confirm, args.quiet)
+    if args.confirm:
+        p.add("take a safety snapshot of the current state first", _safety_snapshot)
+    cc = os.path.join(snap, "claude-config")
+    p.add("restore ~/.claude/settings.json",
+          lambda: _restore_file(os.path.join(cc, "settings.json"), os.path.join(CLAUDE_DIR, "settings.json")))
+    p.add("restore the plugin install state (re-pins plugin versions)",
+          lambda: [_restore_file(os.path.join(cc, n), os.path.join(PLUGINS_DIR, n))
+                   for n in ("installed_plugins.json", "known_marketplaces.json")
+                   if os.path.isfile(os.path.join(cc, n))])
+    p.add("restore ~/.neoize (work-state JSON and shared layer, .git preserved)",
+          lambda: _restore_tree_into(os.path.join(snap, "neoize-home"), NEOIZE_HOME))
+    p.add("rebuild the graph projection: neoize apply, then wf import per product", lambda: _import_products(snap))
+    p.add("restore the per-machine dev-toolbox configs under ~/Git", lambda: _restore_toolbox(snap))
+    p.add("restore the plugin code (extract the cache, or print the reinstall pins)",
+          lambda: _restore_plugin_cache(snap))
+
+    rc = p.execute()
+    if rc == 0:
+        print(f"\ncraftline-rollback: {'restore complete' if args.confirm else 'dry run complete, nothing changed'}.")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
