@@ -37,7 +37,7 @@ authoring and the reading audit to plainvoice when it is installed.
 Add the marketplace, then install the plugin:
 
 ```
-/plugin marketplace add foobar-beer/craftline
+/plugin marketplace add foobar-beer/claude-craftline
 /plugin install craftline@craftline
 ```
 
