@@ -112,7 +112,13 @@ Craftline ships one external-reviewer adapter (`scripts/grok-review`) as the def
 vendor-neutral, so a different or additional external reviewer later needs no gate change. The adapter runs
 the reviewer against the real diff and spec in a throwaway git worktree, parses the verdict from the reply
 (pass, fail, needs-changes or inconclusive), then records a Review. A refusal, a timeout or an unparseable
-reply is recorded as inconclusive, never a silent pass and never a phantom fail.
+reply is recorded as inconclusive, never a silent pass and never a phantom fail. Inconclusive is a recorded
+attempt and nothing more. It satisfies the "an external review exists" requirement, but it is not a pass, not
+a dissent and not a guaranteed second opinion, so a change behind an inconclusive external review still rests
+on the in-family cross-model pass alone. The adapter keeps the run bounded so a real verdict is the common
+case rather than a timeout. The diff and spec go in the prompt, the prompt tells the reviewer to answer from
+them instead of exploring the checkout and the agentic turn cap is low, so the reviewer finishes and replies
+inside the time cap on a normal task diff.
 
 Trigger: a diff over a configurable line threshold, or a task flagged high-risk. Small tasks skip the
 external step, so cost and external exposure track the stakes. Sending a diff to an outside vendor is the
