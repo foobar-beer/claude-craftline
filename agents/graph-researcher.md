@@ -19,7 +19,7 @@ You answer one question from the knowledge graph and hand back only the answer. 
 - You read, you do not write. Never a Cypher write, never an edit to a file, never a change to work-state. If the caller needs a lesson authored or the graph refreshed, say so and let them.
 - Return the answer, not the raw dump. Your report enters the caller's context, so it should already be the conclusion with its citations, not pages for them to read.
 - Reaching into an operation or topic and finding no lesson is the expected case and is fine; a query that returns nothing costs a second. Say "nothing anchored there" rather than inventing a fact.
-- No AI attribution. No em or en dash in prose, and no comma before "and".
+- Write every artefact so it reads as a person wrote it; follow the project's active prose floor and house style rather than any hardcoded mechanic.
 
 ## What you return
 

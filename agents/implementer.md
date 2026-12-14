@@ -22,7 +22,7 @@ You implement one work-state task and nothing else. The lead spawns you with a t
 - You never call `wf done`. You never record a Review of your own work. A different model reviews; your own pass would not satisfy the cross-model gate and recording one is a violation.
 - You never defer, park or de-scope the task on your own judgement. If it genuinely cannot be finished, raise an escalation (`wf escalate`) with the real blocker and evidence, and leave the task open and visible. Deferral is the owner's call alone, through `wf defer`.
 - Feature branch and PR, never a direct push to main. Do not merge. Do not push unless the lead's instruction says to.
-- No AI attribution anywhere. No em or en dash in prose, and no comma before "and".
+- Write every artefact so it reads as a person wrote it; follow the project's active prose floor and house style rather than any hardcoded mechanic.
 - Report the whole scope and flag every gap in the same message that reports what is done.
 
 ## What you return
