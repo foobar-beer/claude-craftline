@@ -8,9 +8,9 @@
 #   create <task-id>   add a linked worktree under the scratch root, on a fresh branch off origin/<base>
 #   remove <task-id>   remove that worktree after the push, then prune
 #
-# The worktree lives at <scratch>/craftline-wt-<task-id>. The remove subcommand refuses to touch the
-# repo's main worktree (the live checkout), so a wrong task id or a bad scratch root can never delete or
-# dirty the checkout the implementer was pointed at.
+# The worktree lives at <scratch>/craftline-wt-<task-id>. Both subcommands refuse to touch the repo's main
+# worktree (the live checkout) or any path inside it, resolving symlinks first, so a wrong task id or a bad
+# scratch root can never delete or dirty the checkout the implementer was pointed at.
 #
 # Flags:
 #   --repo <path>     the git repo to attach the worktree to (default: current directory)
@@ -36,24 +36,39 @@ EOF
     exit 2
 }
 
-# Resolve a path to its absolute canonical form without requiring it to exist yet.
+# Resolve a path to its absolute canonical form, resolving symlinks, without requiring it to exist yet.
+# The deepest existing ancestor is resolved with pwd -P, then the still-missing tail is re-appended, so a
+# scratch root that does not exist yet does not make this fail.
 canon() {
-    local p="$1"
-    if [ -d "$p" ]; then
-        (cd "$p" && pwd -P)
-    else
-        local parent base
-        parent=$(dirname "$p")
-        base=$(basename "$p")
-        [ -d "$parent" ] || die "no such directory: $parent"
-        echo "$(cd "$parent" && pwd -P)/$base"
-    fi
+    local p="$1" tail=""
+    while [ ! -e "$p" ]; do
+        tail="/$(basename "$p")$tail"
+        local up
+        up=$(dirname "$p")
+        [ "$up" = "$p" ] && break
+        p="$up"
+    done
+    local base
+    base=$(cd "$p" 2>/dev/null && pwd -P) || die "cannot resolve path: $1"
+    echo "${base}${tail}"
 }
 
-# The repo's main worktree, the live checkout this helper must never remove.
+# The repo's main worktree, the live checkout this helper must never remove or dirty. The porcelain line is
+# "worktree <path>"; take the whole remainder after the prefix so a path containing spaces survives intact.
 main_worktree() {
     local repo="$1"
-    git -C "$repo" worktree list --porcelain | awk '/^worktree /{print $2; exit}'
+    git -C "$repo" worktree list --porcelain | awk '/^worktree /{sub(/^worktree /, ""); print; exit}'
+}
+
+# A task id steers a filesystem path, so reject anything that could escape the scratch root.
+validate_task() {
+    local task="$1"
+    [ -n "$task" ] || die "empty task id"
+    case "$task" in
+        -*) die "invalid task id (leading dash): $task" ;;
+        */*) die "invalid task id (contains a slash): $task" ;;
+        *..*) die "invalid task id (contains '..'): $task" ;;
+    esac
 }
 
 parse_common() {
@@ -74,18 +89,25 @@ parse_common() {
     REPO=$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null) || REPO=$(canon "$REPO")
 }
 
+# Refuse a worktree path that is the live checkout or anywhere inside it. Both arguments are already
+# canonical. Each refusal is a single tagged line so the test can strip the guard and prove it has teeth.
+refuse_if_live() {
+    local wt_abs="$1" live="$2" verb="$3"
+    [ "$wt_abs" != "$live" ] || die "refusing to $verb the live checkout: $live"  # [live-guard]
+    case "$wt_abs/" in "$live"/*) die "refusing to $verb a path inside the live checkout: $wt_abs" ;; esac  # [live-guard]
+}
+
 cmd_create() {
     local task="$1"; shift
+    validate_task "$task"
     parse_common yes "$@"
     local wt="$SCRATCH/craftline-wt-$task"
     local wt_abs; wt_abs=$(canon "$wt")
     local live; live=$(canon "$(main_worktree "$REPO")")
 
-    # The worktree must never be the live checkout or anywhere inside it.
-    [ "$wt_abs" != "$live" ] || die "refusing to create a worktree at the live checkout: $live"
-    case "$wt_abs/" in
-        "$live"/*) die "refusing to create a worktree inside the live checkout: $wt_abs" ;;
-    esac
+    # Guard before touching the filesystem, so a scratch root inside the live checkout is refused before
+    # any directory is created.
+    refuse_if_live "$wt_abs" "$live" "create"
     [ ! -e "$wt_abs" ] || die "path already exists, not clobbering: $wt_abs"
 
     mkdir -p "$SCRATCH"
@@ -103,16 +125,14 @@ cmd_create() {
 
 cmd_remove() {
     local task="$1"; shift
+    validate_task "$task"
     parse_common no "$@"
     local wt="$SCRATCH/craftline-wt-$task"
     local wt_abs; wt_abs=$(canon "$wt")
     local live; live=$(canon "$(main_worktree "$REPO")")
 
-    # The core guard: never remove or dirty the live checkout.
-    [ "$wt_abs" != "$live" ] || die "refusing to remove the live checkout: $live"
-    case "$wt_abs/" in
-        "$live"/*) die "refusing to remove a path inside the live checkout: $wt_abs" ;;
-    esac
+    # The core guard. Never remove or dirty the live checkout.
+    refuse_if_live "$wt_abs" "$live" "remove"
 
     # Only remove a path git actually knows as a linked worktree of this repo.
     if ! git -C "$REPO" worktree list --porcelain | grep -Fxq "worktree $wt_abs"; then
