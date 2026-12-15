@@ -166,6 +166,57 @@ class TestBuildPrompt(unittest.TestCase):
         self.assertIn("Do NOT explore", p)
         self.assertIn("answer from them", p)
 
+    def test_shell_diff_gets_the_static_review_hint(self):
+        # A shell-and-guard diff is the shape that times out, so the prompt must add the read-only-shell hint.
+        diff = ("diff --git a/scripts/impl-worktree.sh b/scripts/impl-worktree.sh\n"
+                "+++ b/scripts/impl-worktree.sh\n"
+                "+case \"/$path/\" in */../*) die traversal ;; esac\n")
+        p = gr.build_prompt("spec", diff)
+        self.assertIn("includes shell", p)
+        self.assertIn("Do NOT try to run the scripts", p)
+        self.assertIn("still return your verdict now", p)
+
+    def test_non_shell_diff_has_no_shell_hint(self):
+        # The hint must not leak onto a plain Python diff, where the directive prompt already finishes.
+        diff = ("diff --git a/app/core.py b/app/core.py\n"
+                "+++ b/app/core.py\n"
+                "+def handler(x):\n+    return x + 1\n")
+        p = gr.build_prompt("spec", diff)
+        self.assertNotIn("includes shell", p)
+
+
+class TestDiffTouchesShell(unittest.TestCase):
+    """The pure detector that decides whether the shell hint is added. True on a shell file by extension or
+    a shell shebang in an added line, false on an ordinary code diff."""
+
+    def test_sh_file_header_is_shell(self):
+        self.assertTrue(gr.diff_touches_shell("diff --git a/x.sh b/x.sh\n+echo hi\n"))
+
+    def test_plusplus_header_sh_is_shell(self):
+        self.assertTrue(gr.diff_touches_shell("+++ b/scripts/deploy.bash\n+set -euo pipefail\n"))
+
+    def test_added_bash_shebang_without_sh_extension_is_shell(self):
+        # A helper named without .sh still counts when an added line is a bash shebang.
+        self.assertTrue(gr.diff_touches_shell("diff --git a/scripts/impl b/scripts/impl\n"
+                                              "+#!/usr/bin/env bash\n+set -e\n"))
+
+    def test_bin_sh_shebang_is_shell(self):
+        self.assertTrue(gr.diff_touches_shell("+++ b/hook\n+#!/bin/sh\n+exit 0\n"))
+
+    def test_python_diff_is_not_shell(self):
+        self.assertFalse(gr.diff_touches_shell("diff --git a/a.py b/a.py\n+import os\n+os.getcwd()\n"))
+
+    def test_python_shebang_is_not_shell(self):
+        self.assertFalse(gr.diff_touches_shell("+++ b/tool.py\n+#!/usr/bin/env python3\n+print('x')\n"))
+
+    def test_empty_or_none_diff_is_not_shell(self):
+        self.assertFalse(gr.diff_touches_shell(""))
+        self.assertFalse(gr.diff_touches_shell(None))
+
+    def test_removed_sh_file_is_still_shell(self):
+        # A diff that only deletes shell still concerns shell, so the minus header counts too.
+        self.assertTrue(gr.diff_touches_shell("--- a/old.sh\n-echo gone\n"))
+
 
 class TestParseVerdict(unittest.TestCase):
     def test_clean_json(self):

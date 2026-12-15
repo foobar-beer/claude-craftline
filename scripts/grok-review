@@ -32,6 +32,19 @@ How it stays honest and cheap:
   outside reviewer did not return a usable judgement this time, so the change still rests on the in-family
   cross-model pass alone. Do not read the external gate as a certain verdict.
 
+  Shell-heavy diffs are the shape most likely to go inconclusive. That is expected. A shell-and-guard
+  diff (quoting, globbing, set -euo pipefail, path-guard logic) tempts the reviewer to verify by tracing or
+  running the script, which a read-only bounded run cannot do, so the run tends to spend its whole budget
+  converging and time out with no verdict. This was measured, not guessed: the T4 shell diff of about 600
+  lines (a bash helper plus a bash guard test) timed out with an empty reply at the time cap under the
+  directive prompt and a six-turn cap, both with and without the shell hint below. The shell-touching prompt
+  (see build_prompt) tells the reviewer to judge the shell by reading it and to return a verdict even where
+  some behavior cannot be fully settled from the diff. That targets the behavior which burns the run, so it
+  may help a lighter shell diff, but it did not make the guard-dense T4 diff finish; treat it as a
+  best-effort mitigation, not a proven fix. For a shell-heavy change the in-family cross-model pass is the
+  substantive gate; the external review is a best-effort extra. An inconclusive on shell is a known and
+  acceptable outcome, not a failure.
+
   Privacy is the operator's informed call. A review sends the diff and spec to xAI. For a private repo this
   prints a one-line reminder about the one-time account setting (turn off training on your data); it does
   not block. A public repo prints nothing. The repo visibility is recorded with the review.
@@ -50,6 +63,8 @@ import time
 
 VALID_VERDICTS = ("pass", "fail", "needs-changes", "inconclusive")
 DISSENT = ("fail", "needs-changes")
+_SHELL_EXTS = (".sh", ".bash", ".zsh", ".ksh")
+_SHELL_SHEBANG_TOKENS = ("bash", "/sh", " sh", "zsh", "dash", "ksh", "/env sh")
 
 
 def credits_guard(env, probe):
@@ -109,6 +124,23 @@ def session_check_with_retry(probe, attempts=3, sleep_fn=None, warm=None):
     return (rc, out)
 
 
+def diff_touches_shell(diff):
+    """Whether the unified diff adds or changes shell. Pure. True when a changed file is a shell script by
+    extension, or an added line is a shell shebang. Shell-and-guard diffs are the shape most prone to time
+    out to inconclusive: their quoting, globbing and path-guard logic tempts a reviewer to trace or run the
+    script step by step rather than read it, which a read-only bounded run cannot do, so the prompt gets a
+    focused static-review hint when this is true."""
+    for raw in (diff or "").splitlines():
+        line = raw.strip()
+        if line.startswith(("diff --git ", "+++ ", "--- ")) and line.endswith(_SHELL_EXTS):
+            return True
+        if raw.startswith("+") and not raw.startswith("+++"):
+            body = raw[1:].strip().lower()
+            if body.startswith("#!") and any(tok in body for tok in _SHELL_SHEBANG_TOKENS):
+                return True
+    return False
+
+
 def build_prompt(spec, diff):
     """The review instruction given to Grok. Pure. It states the read-only intent, hands over the spec
     plus the diff and fixes the reply format so the verdict can be parsed without server-enforced structured
@@ -116,8 +148,26 @@ def build_prompt(spec, diff):
     below are the whole task, so the reviewer is told to answer from them and to treat reading files in the
     worktree as a rare exception, not the default. Left to explore a full checkout the headless run wanders
     and hits the turn or time cap before it answers; keeping it focused on the diff is what lets a real
-    verdict return within the cap instead of timing out to inconclusive."""
+    verdict return within the cap instead of timing out to inconclusive.
+
+    When the diff touches shell it adds a focused static-review hint. A shell-and-guard diff (quoting,
+    globbing, set -euo pipefail, path-guard logic) tempts the reviewer to verify by tracing or running the
+    script, which a read-only bounded run cannot do, so the run spends its whole budget converging and
+    emits no verdict. The hint tells the reviewer to judge the shell by reading it and to return a verdict
+    even where some behavior cannot be fully settled from the diff alone. This targets the behavior that
+    burns the run, but it is a best-effort mitigation, not a proven fix: it did not make the measured T4
+    guard diff finish, so shell stays the shape most likely to go inconclusive (see the module docstring)."""
     spec = (spec or "").strip() or "(no written spec was provided; judge the change on its own merits)"
+    shell_hint = ""
+    if diff_touches_shell(diff):
+        shell_hint = (
+            "This change includes shell. Review the shell by reading it. Reason statically about quoting, "
+            "word splitting, globbing, set -euo pipefail, exit status and the path-guard logic straight "
+            "from the diff. Do NOT try to run the scripts or trace them by executing commands. This is a "
+            "read-only review so you cannot run them. Attempting to run or step through them will burn your "
+            "turns and your time without producing a verdict, which is the common way a shell review ends "
+            "with no answer. Where a shell behavior cannot be fully settled by reading, note that in one "
+            "line of the summary and still return your verdict now.\n\n")
     return (
         "You are an independent code reviewer from outside the team. Review the change below and return a "
         "verdict. Everything you need is in this prompt. The spec and the full unified diff are included, so "
@@ -128,6 +178,7 @@ def build_prompt(spec, diff):
         "Judge whether the change is correct and whether it meets its spec. Look for real defects: logic "
         "errors, missing cases, a criterion the spec states but the code does not meet, weak or absent "
         "tests and anything a careful senior reviewer would stop. Decide quickly and reply.\n\n"
+        f"{shell_hint}"
         "=== SPEC AND ACCEPTANCE CRITERIA ===\n"
         f"{spec}\n\n"
         "=== UNIFIED DIFF UNDER REVIEW ===\n"
@@ -310,6 +361,12 @@ def main(argv=None):
               "a usable judgement this time. It satisfies the gate's requirement that an external review "
               "exists, nothing more. It is not a pass, not a dissent and not a guaranteed second opinion, "
               "so do not read the external gate as a certain verdict. Re-run for a real opinion.")
+        if diff_touches_shell(diff):
+            print("  this diff is shell-heavy, which is the shape most likely to go inconclusive. A shell "
+                  "and guard diff tempts the reviewer to verify by tracing or running the script, which a "
+                  "read-only bounded run cannot do, so the run often spends its whole budget and returns no "
+                  "verdict. A re-run may still land one. For a change like this the in-family cross-model "
+                  "pass is the substantive gate; treat the external review as a best-effort extra.")
     if verdict in DISSENT:
         print(f"  this is a dissent: the DONE gate will refuse until it is addressed or waived with "
               f"wf done --allow-external-dissent --reason.")
