@@ -49,6 +49,8 @@ WT=$(scripts/impl-worktree.sh create <task-id> --repo <repo> --scratch <scratchp
 scripts/impl-worktree.sh remove <task-id> --repo <repo> --scratch <scratchpad>
 ```
 
+The scratch root must be a path with no `.` or `..` component, so a traversal can never steer the worktree back into the live checkout. The helper rejects one rather than resolving it.
+
 If you cannot push (no remote access, for example), that is a blocker to report, not a reason to build in the live checkout instead. Leave the live working tree clean whatever happens.
 
 ## Hard rules

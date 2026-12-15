@@ -12,10 +12,11 @@
 # approach the helper replaces (both tasks edited in one checkout on one branch) and must VIOLATE them,
 # which demonstrates the check would catch a real collision rather than pass vacuously.
 #
-# The guard assertions prove the helper refuses to remove or dirty the live checkout, resolving spaces and
-# symlinks, while still allowing a sibling whose name only shares a prefix. The mutation scenario strips the
-# guard lines from a copy of the helper and asserts the guard assertions then FAIL, so a guard test that
-# would still pass with the guards gone cannot slip through.
+# The guard assertions prove the helper refuses to remove or dirty the live checkout, however the scratch
+# path is dressed up: inside live, equal to live, through a '..' that walks back into live, through a
+# symlink into live, through a dangling symlink, while still allowing a sibling whose name only shares a
+# prefix. The mutation scenario strips the guard lines from a copy of the helper and asserts the guard
+# assertions then FAIL, so a guard test that would still pass with the guards gone cannot slip through.
 #
 # Everything runs in throwaway git repos under a scratch dir, never a real product repo.
 #
@@ -177,6 +178,25 @@ assert_guard() {
     expect_refused "create through a symlink into the live checkout" \
         "$HELPER" create viasym --repo "$LIVE" --scratch "$SCRATCH/link-to-live" || ok=1
 
+    # A '..' that walks through a non-existent directory back into the live checkout. This is the round
+    # three regression. It must be refused by construction, never resolved and planted.
+    local parent nx
+    parent=$(dirname "$LIVE")
+    nx="$parent/does-not-exist"
+    expect_refused "create through a '..' that walks back into the live checkout" \
+        "$HELPER" create dotdot --repo "$LIVE" --scratch "$nx/../$(basename "$LIVE")/sub" || ok=1
+
+    # A '..' that stays safely outside the live checkout. Because '..' is rejected outright, this is
+    # refused too, which is the documented restriction, not a false refusal on a path that could clobber.
+    expect_refused "create through a '..' that stays outside the live checkout" \
+        "$HELPER" create dotdotout --repo "$LIVE" --scratch "$parent/elsewhere/../somewhere" || ok=1
+
+    # A dangling symlink as the scratch root. -e treats it as absent, so the guard must catch it with -L
+    # and refuse it, never leave it for mkdir to stumble over.
+    ln -s "$LIVE/ghost" "$SCRATCH/dangling"
+    expect_refused "create through a dangling symlink scratch root" \
+        "$HELPER" create dangle --repo "$LIVE" --scratch "$SCRATCH/dangling" || ok=1
+
     # An unregistered worktree path. remove must refuse rather than improvise.
     expect_refused "remove of an unregistered worktree path" \
         "$HELPER" remove never-made --repo "$LIVE" --scratch "$SCRATCH" || ok=1
@@ -205,10 +225,10 @@ assert_guard() {
     return "$ok"
 }
 
-# Build a copy of the helper with the live-checkout guard lines stripped, for the mutation scenario.
+# Build a copy of the helper with every guard line stripped, for the mutation scenario.
 make_mutant() {
     local mut="$1"
-    grep -v '# \[live-guard\]' "$HELPER" > "$mut"
+    grep -v '# \[guard\]' "$HELPER" > "$mut"
     chmod +x "$mut"
 }
 

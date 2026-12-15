@@ -9,13 +9,18 @@
 #   remove <task-id>   remove that worktree after the push, then prune
 #
 # The worktree lives at <scratch>/craftline-wt-<task-id>. Both subcommands refuse to touch the repo's main
-# worktree (the live checkout) or any path inside it, resolving symlinks first, so a wrong task id or a bad
-# scratch root can never delete or dirty the checkout the implementer was pointed at.
+# worktree (the live checkout) or any path inside it. The scratch path is made safe by construction before
+# it is ever used. A '.' or '..' path component is rejected outright. A symlink component in the part that
+# does not exist yet is refused rather than followed. The part that does exist is resolved to its real path
+# with symlinks collapsed. So a wrong task id, a traversal or a symlink cannot steer the worktree into the
+# checkout the implementer was pointed at.
 #
 # Flags:
 #   --repo <path>     the git repo to attach the worktree to (default: current directory)
 #   --base <ref>      the branch to build off, fetched from origin first (default: main)
-#   --scratch <dir>   the root the worktree is created under (default: $CRAFTLINE_WORKTREE_ROOT)
+#   --scratch <dir>   the root the worktree is created under (default: $CRAFTLINE_WORKTREE_ROOT).
+#                     An absolute path with no '.' or '..' component. The default '.' repo is fine for
+#                     --repo; the scratch root has no legitimate use for '.' or '..' so both are rejected.
 #
 # Exit status is nonzero on any refusal or failure, so a caller can gate on it.
 set -euo pipefail
@@ -32,16 +37,31 @@ usage() {
 usage:
   impl-worktree.sh create <task-id> [--repo <path>] [--base <ref>] [--scratch <dir>]
   impl-worktree.sh remove <task-id> [--repo <path>] [--scratch <dir>]
+
+The scratch root must not contain a '.' or '..' path component.
 EOF
     exit 2
 }
 
-# Resolve a path to its absolute canonical form, resolving symlinks, without requiring it to exist yet.
-# The deepest existing ancestor is resolved with pwd -P, then the still-missing tail is re-appended, so a
-# scratch root that does not exist yet does not make this fail.
+# Reject a '.' or '..' path component before any resolution or mkdir, so a traversal cannot walk the
+# worktree out of its scratch root and back into the live checkout. Wrapping the path in slashes catches a
+# component at either end. A name that merely contains dots, like "foo..bar", is left alone. With
+# strict=yes a '.' component is rejected too; the scratch root passes strict, --repo does not so its
+# default of "." keeps working.
+reject_traversal() {
+    local label="$1" path="$2" strict="$3"
+    case "/$path/" in */../*) die "invalid $label: a '..' path component is not allowed: $path" ;; esac  # [guard]
+    [ "$strict" != yes ] || case "/$path/" in */./*) die "invalid $label: a '.' path component is not allowed: $path" ;; esac  # [guard]
+}
+
+# Resolve a path to its absolute, symlink-free canonical form without requiring it to exist yet. The
+# deepest existing ancestor is resolved with pwd -P, which collapses every symlink in the part that exists.
+# The part that does not exist yet is appended verbatim, so a component there that is a symlink (a dangling
+# one, which -e treats as absent) is refused rather than silently followed by a later mkdir.
 canon() {
     local p="$1" tail=""
     while [ ! -e "$p" ]; do
+        [ ! -L "$p" ] || die "refusing a symlink path component: $p"  # [guard]
         tail="/$(basename "$p")$tail"
         local up
         up=$(dirname "$p")
@@ -85,16 +105,21 @@ parse_common() {
         esac
     done
     [ -n "$SCRATCH" ] || die "no scratch root: pass --scratch <dir> or set CRAFTLINE_WORKTREE_ROOT"
+    # Make both inputs safe before anything touches the filesystem. The scratch root is strict (no '.' and
+    # no '..'); --repo rejects '..' but keeps its bare '.' default.
+    reject_traversal "--scratch" "$SCRATCH" yes
+    reject_traversal "--repo" "$REPO" no
     git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repo: $REPO"
     REPO=$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null) || REPO=$(canon "$REPO")
 }
 
 # Refuse a worktree path that is the live checkout or anywhere inside it. Both arguments are already
-# canonical. Each refusal is a single tagged line so the test can strip the guard and prove it has teeth.
+# canonical, so this textual check is exact. Each refusal is a single tagged line, so the test can strip
+# the guards and prove they have teeth.
 refuse_if_live() {
     local wt_abs="$1" live="$2" verb="$3"
-    [ "$wt_abs" != "$live" ] || die "refusing to $verb the live checkout: $live"  # [live-guard]
-    case "$wt_abs/" in "$live"/*) die "refusing to $verb a path inside the live checkout: $wt_abs" ;; esac  # [live-guard]
+    [ "$wt_abs" != "$live" ] || die "refusing to $verb the live checkout: $live"  # [guard]
+    case "$wt_abs/" in "$live"/*) die "refusing to $verb a path inside the live checkout: $wt_abs" ;; esac  # [guard]
 }
 
 cmd_create() {
