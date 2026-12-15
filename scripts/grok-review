@@ -9,8 +9,13 @@ once the review is recorded, whatever the verdict, and nonzero only when it coul
 
 How it stays honest and cheap:
 
-  Subscription, not credits. It refuses to run if XAI_API_KEY is set, or if `grok whoami` shows no active
-  session, so a review always bills the signed-in Premium session and never metered API credits.
+  Subscription, not credits. It refuses to run if XAI_API_KEY is set, or if the grok session probe shows no
+  active session, so a review always bills the signed-in Premium session and never metered API credits. The
+  probe is a fast `grok models` login check, not the old agentic `grok whoami`. That one ran a full turn,
+  was slow and sensitive to the working directory, so it false-negatived inside the fresh review worktree
+  and aborted reviews that had a live session. The login check returns in about a second whatever the
+  directory. A lone transient negative is retried before it is trusted, so a flaky check no longer aborts
+  a real review.
 
   A throwaway worktree, not tool-stripping. The review runs in a linked git worktree checked out at the
   head commit, with grok's cwd set there. Grok reads the real code for context, and anything it writes
@@ -21,8 +26,11 @@ How it stays honest and cheap:
 
   Inconclusive, never a guess. The verdict is parsed from the reply. A refusal, a timeout or a reply we
   cannot parse into a known verdict is recorded as 'inconclusive', never a silent pass and never a phantom
-  fail. Inconclusive still satisfies the gate's "an external review exists" requirement, since the attempt
-  was made and recorded; it is not a pass and not a dissent.
+  fail. Read 'inconclusive' for exactly what it is - a recorded attempt. It satisfies the gate's "an external
+  review exists" requirement because the attempt was made and recorded, nothing more. It is NOT a pass, it
+  is NOT a dissent and it is NOT a guaranteed second opinion. An inconclusive external review means the
+  outside reviewer did not return a usable judgement this time, so the change still rests on the in-family
+  cross-model pass alone. Do not read the external gate as a certain verdict.
 
   Privacy is the operator's informed call. A review sends the diff and spec to xAI. For a private repo this
   prints a one-line reminder about the one-time account setting (turn off training on your data); it does
@@ -38,52 +46,101 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 VALID_VERDICTS = ("pass", "fail", "needs-changes", "inconclusive")
 DISSENT = ("fail", "needs-changes")
 
 
-def credits_guard(env, whoami):
+def credits_guard(env, probe):
     """(ok, reason) for whether Grok may run on the subscription rather than metered credits. Pure given
-    `env` (a mapping) and `whoami` (a callable returning (returncode, stdout) of `grok whoami`)."""
+    `env` (a mapping) and `probe` (a callable returning (returncode, stdout) of the grok session check)."""
     if env.get("XAI_API_KEY"):
         return (False, "XAI_API_KEY is set, which would bill metered API credits and defeat the "
                        "subscription. Unset it and rely on the signed-in grok session, then re-run.")
     try:
-        rc, out = whoami()
+        rc, out = probe()
     except Exception as exc:
         return (False, f"could not check the grok session ({type(exc).__name__}: {exc}); "
                        f"sign in with grok login first.")
     if rc != 0 or not (out or "").strip():
-        return (False, "grok reports no active session (grok whoami failed); sign in with grok login "
-                       "first so the review uses the subscription.")
+        return (False, "grok reports no active session (the session check found no login after a retry); "
+                       "sign in with grok login first so the review uses the subscription.")
     return (True, "")
 
 
+def session_is_live(rc, out):
+    """Whether a `grok models` result shows a signed-in session. Pure. True only on a clean exit whose
+    banner confirms a login ("logged in with ...") and is not the "not logged in" message, so a logged-out
+    reply or a nonzero exit never reads as a live session."""
+    if rc != 0:
+        return False
+    low = (out or "").lower()
+    return "logged in with" in low and "not logged in" not in low
+
+
+def session_check_with_retry(probe, attempts=3, sleep_fn=None, warm=None):
+    """Call the grok session probe up to `attempts` times and return the first live-session (rc, out),
+    else the last result. A single probe can fail transiently (a network blip or a momentarily busy leader)
+    though a session is live, so a lone negative must not be trusted. It is retried before it is believed,
+    which is what stops an intermittent false negative from aborting a review that has a live session. If
+    `warm` is given it is called once first to wake the grok leader before the probes, for the case of a
+    probe that is slow from cold; its result and any exception are ignored, since the probe is the real
+    check. The production probe here (`grok models`) is fast and needs no warm, so `warm` defaults off, but
+    the hook stays for a slower probe. Pure given the injected callables: `probe` (returns (rc, out)), an
+    optional `sleep_fn(seconds)` and an optional `warm`; a probe that raises is a transient negative and
+    is retried."""
+    attempts = max(1, attempts)
+    if warm is not None:
+        try:
+            warm()
+        except Exception:
+            pass
+    rc, out = 1, ""
+    for i in range(attempts):
+        try:
+            rc, out = probe()
+        except Exception:
+            rc, out = 1, ""
+        if rc == 0 and (out or "").strip():
+            return (rc, out)
+        if i + 1 < attempts and sleep_fn is not None:
+            sleep_fn(1.0)
+    return (rc, out)
+
+
 def build_prompt(spec, diff):
-    """The review instruction given to Grok. Pure. It states the read-only intent, hands over the spec and
-    the diff, allows reading the surrounding code in the worktree, and fixes the reply format so the verdict
-    can be parsed without server-enforced structured output (unavailable on the Cursor-managed backend)."""
+    """The review instruction given to Grok. Pure. It states the read-only intent, hands over the spec
+    plus the diff and fixes the reply format so the verdict can be parsed without server-enforced structured
+    output (unavailable on the Cursor-managed backend). It is deliberately directive. The diff and spec
+    below are the whole task, so the reviewer is told to answer from them and to treat reading files in the
+    worktree as a rare exception, not the default. Left to explore a full checkout the headless run wanders
+    and hits the turn or time cap before it answers; keeping it focused on the diff is what lets a real
+    verdict return within the cap instead of timing out to inconclusive."""
     spec = (spec or "").strip() or "(no written spec was provided; judge the change on its own merits)"
     return (
-        "You are an independent code reviewer from outside the team. Review the change below. This is a "
-        "read-only review: do not modify, create or delete any file, and do not run commands that change "
-        "state. You may read the surrounding code in the current working directory for context, which is a "
-        "checkout at the reviewed commit.\n\n"
+        "You are an independent code reviewer from outside the team. Review the change below and return a "
+        "verdict. Everything you need is in this prompt. The spec and the full unified diff are included, so "
+        "answer from them directly. Do NOT explore or index the repository. Do NOT read files unless a "
+        "specific line of the diff cannot be judged without one precise file; if so, open at most one or two "
+        "named files and no more. Spend your effort on the verdict, not on browsing. This is a read-only "
+        "review. Do not modify, create or delete any file. Do not run commands that change state.\n\n"
         "Judge whether the change is correct and whether it meets its spec. Look for real defects: logic "
         "errors, missing cases, a criterion the spec states but the code does not meet, weak or absent "
-        "tests, and anything a careful senior reviewer would stop.\n\n"
+        "tests and anything a careful senior reviewer would stop. Decide quickly and reply.\n\n"
         "=== SPEC AND ACCEPTANCE CRITERIA ===\n"
         f"{spec}\n\n"
         "=== UNIFIED DIFF UNDER REVIEW ===\n"
         f"{diff}\n\n"
         "=== HOW TO REPLY ===\n"
-        "End your reply with a single JSON object on its own, and nothing after it, of the form:\n"
+        "Reply with your findings first, then end with a single JSON object on its own line with nothing "
+        "after it, of the form:\n"
         '{\"verdict\": \"pass|fail|needs-changes\", \"summary\": \"one or two sentences\", '
         '\"findings\": [{\"severity\": \"high|medium|low\", \"location\": \"file:symbol\", '
         '\"issue\": \"what is wrong and why\"}]}\n'
         "Use \"pass\" only if you would sign off as is. Use \"needs-changes\" for fixable issues and "
-        "\"fail\" for a change that should not land. Report every finding you are confident of."
+        "\"fail\" for a change that should not land. Report every finding you are confident of. Return the "
+        "JSON object in this run; do not defer or ask follow-up questions."
     )
 
 
@@ -132,8 +189,9 @@ def main(argv=None):
     ap.add_argument("--spec-file", help="file with the spec and acceptance criteria to judge against")
     ap.add_argument("--private", action="store_true",
                     help="the repo is private: print the one-time training-off reminder (does not block)")
-    ap.add_argument("--max-turns", type=int, default=20,
-                    help="cap Grok's agentic turns so a headless run cannot wander (default 20)")
+    ap.add_argument("--max-turns", type=int, default=6,
+                    help="cap Grok's agentic turns so a headless run cannot wander off the diff (default 6 "
+                         "because the diff and spec are in the prompt, so a focused review needs few turns)")
     ap.add_argument("--timeout", type=int, default=600, help="seconds before the Grok run is abandoned")
     ap.add_argument("--grok", default=None, help="path to the grok CLI (default: found on PATH)")
     ap.add_argument("--wf", default=None, help="path to the wf CLI (default: found on PATH)")
@@ -145,8 +203,13 @@ def main(argv=None):
     grok = args.grok or shutil.which("grok")
     wf = args.wf or shutil.which("wf")
 
-    # No-credits guard first: never spend metered credits by accident.
-    ok, reason = credits_guard(os.environ, lambda: _whoami(grok))
+    # No-credits guard first, so we never spend metered credits by accident. The session probe is a fast, non
+    # agentic `grok models` login check retried on a transient negative, so a lone flaky check does not abort
+    # a review that has a live session. The old agentic `grok whoami` probe was slow and working-directory
+    # sensitive, so it stalled and false-negatived inside the fresh review worktree; this one does not.
+    ok, reason = credits_guard(
+        os.environ,
+        lambda: session_check_with_retry(lambda: _session_probe(grok), sleep_fn=time.sleep))
     if not ok and not args.dry_run:
         print(f"grok-review: refusing to run. {reason}", file=sys.stderr)
         return 2
@@ -242,20 +305,29 @@ def main(argv=None):
     print(f"grok-review: task '{args.task}' external review recorded: {verdict}.")
     if summary:
         print(f"  {summary}")
+    if verdict == "inconclusive":
+        print("  inconclusive means a recorded attempt, not a verdict. The outside reviewer did not return "
+              "a usable judgement this time. It satisfies the gate's requirement that an external review "
+              "exists, nothing more. It is not a pass, not a dissent and not a guaranteed second opinion, "
+              "so do not read the external gate as a certain verdict. Re-run for a real opinion.")
     if verdict in DISSENT:
         print(f"  this is a dissent: the DONE gate will refuse until it is addressed or waived with "
               f"wf done --allow-external-dissent --reason.")
     return 0
 
 
-def _whoami(grok):
+def _session_probe(grok, timeout=30):
+    """Liveness of the signed-in grok session, as (rc, out) for the guard. It returns (0, banner) when
+    logged in, else (1, ""). It runs `grok models`, which prints "You are logged in with grok.com." and
+    exits in about a second without an agentic turn, so unlike the old `grok whoami` it is fast and not
+    sensitive to the working directory."""
     if not grok:
         return (1, "")
     try:
-        p = _run([grok, "whoami"], timeout=30)
-        return (p.returncode, p.stdout)
+        p = _run([grok, "models"], timeout=timeout)
     except Exception:
         return (1, "")
+    return (0, p.stdout) if session_is_live(p.returncode, p.stdout) else (1, "")
 
 
 if __name__ == "__main__":
