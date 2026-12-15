@@ -120,6 +120,20 @@ case rather than a timeout. The diff and spec go in the prompt, the prompt tells
 them instead of exploring the checkout and the agentic turn cap is low, so the reviewer finishes and replies
 inside the time cap on a normal task diff.
 
+Shell-heavy diffs are the exception. The adapter is honest about it. A shell-and-guard change (quoting,
+globbing, `set -euo pipefail`, path-guard logic) tempts the reviewer to verify by tracing or running the
+script, which a read-only bounded run cannot do, so the run tends to spend its whole budget and time out
+with no verdict. This is measured, not assumed: the T4 shell diff of about 600 lines (a bash helper plus a
+bash guard test) timed out with an empty reply at the time cap under the directive prompt and the low turn
+cap, both with and without the shell hint. When the diff touches shell the adapter adds a focused hint
+telling the reviewer to judge the shell by reading it and to return a verdict even where some behavior
+cannot be fully settled from the diff. That targets the behavior which burns the run, so it may help a
+lighter shell diff, but it did not make the guard-dense T4 diff finish, so it is a best-effort mitigation
+rather than a proven fix. A shell-heavy diff is therefore expected to go inconclusive more often than other
+shapes. An inconclusive there is a known and acceptable outcome rather than a tool failure. For such a
+change the in-family cross-model pass is the substantive gate; the external review stays a best-effort
+extra.
+
 Trigger: a diff over a configurable line threshold, or a task flagged high-risk. Small tasks skip the
 external step, so cost and external exposure track the stakes. Sending a diff to an outside vendor is the
 operator's informed call, configured once, not a per-task gate.
