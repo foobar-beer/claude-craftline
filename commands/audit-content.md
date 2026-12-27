@@ -1,47 +1,47 @@
 ---
 name: audit-content
-description: Gate a writing task on an independent reading audit by delegating to the plainvoice plugin, then record the verdict as task evidence. Requires plainvoice; skips cleanly if it is not installed.
+description: Gate a writing task on plainvoice's independent audit and record the gate output as task evidence. Requires plainvoice 2; stops cleanly if it is not installed.
 ---
 
 The audit is where a writing task passes or fails the craftline gate. Craftline does not run the audit
-itself; the reading audit, its levels and its calibration all live in **plainvoice**. This command runs
-plainvoice's audit over the piece and records the verdict as the task's evidence, so a content task is
-gated on an independent read rather than on the author's own.
+itself. The deterministic check, the four fresh readers and the gate all live in **plainvoice**. This
+command records what they found as the task's evidence, so a content task is gated on an independent read
+and never on the author of the draft.
 
-## 0. Require plainvoice
-
-```bash
-claude plugin list 2>/dev/null | grep -i plainvoice || echo "plainvoice not installed"
-```
-
-If plainvoice is absent, stop. There is no reading audit to run without it. The literal floor is not an
-audit. Point the person at the plainvoice plugin and stop.
-
-## 1. Run the independent audit through plainvoice
-
-```
-/plainvoice:audit <path to the piece>
-```
-
-plainvoice spawns fresh auditors that did not write the draft, returns a per-unit artifact rather than a
-verdict. It controls the run with a planted fire. That independence is the whole point. The agent that
-wrote a piece cannot audit its own prose, so craftline never treats a self-read as the audit.
-
-For a headless gate, plainvoice's audit is exit-coded and emits JSON that separates the literal floor
-from the reading audit. Key the task on the **reading-audit** result, never on the floor.
-
-## 2. Record the verdict as evidence
+## 0. Require plainvoice 2
 
 ```bash
-wf evidence --task <task-id> --criterion <review-criterion-id> --kind artifact \
-  --ref "plainvoice reading audit: <pass|fail> on <final version>, artifact at <path>"
+claude plugin list 2>/dev/null | grep -A1 -i "plainvoice@" || echo "plainvoice not installed"
 ```
 
-A fail goes back for repair. A repair is text, so re-run `/plainvoice:audit` on the repaired version
-before recording a pass. Record the pass only against the final version that was actually audited.
+If plainvoice is absent or below 2.0.0, stop. There is no audit to run without it.
+
+## 1. The author runs the audit
+
+plainvoice's audit starts only when the author types it. Ask them to run:
+
+```
+/plainvoice:audit <draft path or slug>
+```
+
+It runs `pv check`, then four fresh readers for voice, facts, requirements and a cold read. None of them
+wrote the draft. pv ingests their artifacts and binds each to the draft's sha, so an audit of an older
+version does not count for the current one.
+
+## 2. Record the gate output as evidence
+
+```bash
+pv gate --draft <draft> --json --out <work dir>/gate.json; echo "exit $?"
+wf evidence --task <task-id> --criterion <gate-criterion-id> --kind artifact \
+  --ref "pv gate exit <code> on <draft> at sha <draft sha>, output at <path>"
+```
+
+Exit 0 is a pass. Anything else goes back for repair with `/plainvoice:rewrite <draft path or slug>`,
+which audits the repaired text again. Record a pass only against the version the gate actually read.
+Never run `pv waive` or `pv brief approve` yourself. Those are the author's decisions.
 
 ## 3. Then the gate
 
-With the reading-audit pass recorded against the review criterion, the content task clears the same
-`wf done` gate as any task. The gate reads the recorded evidence; it does not re-run the audit. So the
-evidence must name the audit that really happened and the version it ran on, not a summary of it.
+With the gate pass recorded, the content task clears the same `wf done` gate as any task. `wf done` reads
+the recorded evidence and does not run the audit again. So the evidence names the gate run that really
+happened and the draft version it ran on.

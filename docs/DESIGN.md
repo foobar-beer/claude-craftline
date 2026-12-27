@@ -144,7 +144,7 @@ operator's informed call, configured once, not a per-task gate.
   and the `wf` gate. Craftline depends on it.
 - **craftline** owns the operating model: the lead and its subagent roster, the session commands, the
   standing-rules injection and the engineering guard hooks.
-- **plainvoice** owns writing: the style contract, the authoring process and the independent reading audit.
+- **plainvoice** owns writing: the author's voice, the brief, the writer and the independent readers.
   Craftline's content commands delegate to it and skip cleanly when it is absent.
 
 The dependency runs one way. Craftline needs neoize. Craftline's content path needs plainvoice. Its core
