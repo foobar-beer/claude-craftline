@@ -65,7 +65,7 @@ real. See [`docs/agents-and-models.md`](docs/agents-and-models.md) for the roste
 - **neoize** owns the graph, the work-state nodes and the `wf` gate.
 - **craftline** owns the operating model: the lead, the subagent roster, the session commands, the
   standing-rules injection and the engineering guard hooks.
-- **plainvoice** owns writing: the style contract, the authoring process and the independent reading audit.
+- **plainvoice** owns writing: the author's voice, the brief, the writer and the independent readers.
 
 The full architecture is in [`docs/DESIGN.md`](docs/DESIGN.md).
 
