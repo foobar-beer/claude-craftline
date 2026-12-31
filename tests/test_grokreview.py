@@ -160,6 +160,24 @@ class TestBuildPrompt(unittest.TestCase):
         p = gr.build_prompt("", "+x")
         self.assertIn("no written spec", p)
 
+    def test_usage_comes_before_the_spec_and_the_diff(self):
+        p = gr.build_prompt("the spec text", "+the diff text", "accountants import a bank CSV")
+        self.assertLess(p.index("accountants import a bank CSV"), p.index("the spec text"))
+        self.assertLess(p.index("the spec text"), p.index("+the diff text"))
+        self.assertNotIn("no usage description", p)
+
+    def test_missing_usage_is_stated_and_the_finding_rule_stays(self):
+        for usage in ("", "  \n", None):
+            p = gr.build_prompt("spec", "+x", usage)
+            self.assertIn("no usage description was provided", p)
+            self.assertIn("If you cannot name a situation that really happens", p)
+
+    def test_finding_format_asks_for_the_situation(self):
+        self.assertIn('"situation"', gr.build_prompt("spec", "+x", "usage"))
+
+    def test_a_broken_project_rule_counts_as_a_finding(self):
+        self.assertIn("criterion or project rule", gr.build_prompt("spec", "+x", "usage"))
+
     def test_prompt_is_directive_against_exploring(self):
         # Keeps the bounded-run fix from silently regressing - the prompt must steer grok off exploration.
         p = gr.build_prompt("spec", "+x")
