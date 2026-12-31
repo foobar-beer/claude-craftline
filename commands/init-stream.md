@@ -42,14 +42,26 @@ resume lossless.
 
 ## 2. Frame the tasks and their acceptance criteria
 
-This is the lead's real work. Do it with the owner, not alone. Decompose the stream into tasks small
+This is the lead's real work. Do it with the owner, not alone.
+
+Start with the real usage. Write down with the owner who uses the product, what they are trying to get
+done and how they use the part this stream changes. Name a few ordinary situations with the real inputs
+and environments. Say whether it faces attackers or untrusted input, because a public server does and a
+tool people run on their own files usually does not. Keep it short and concrete. Do not guess it: if the
+project does not say and the owner has not told you, ask.
+
+Decompose the stream into tasks small
 enough to build and review as a unit. For each one, create the task and write its acceptance criteria.
 The criteria are the contract the gate checks, so write them checkable, not aspirational.
 
 ```bash
 wf task <task-id> --stream <stream-id> --title "<one line>" [--yt <tracker-issue>] [--high-risk]
 wf criterion --task <task-id> --text "<what must be true>" --kind test|artifact|review|manual
+wf evidence --task <task-id> --kind manual --ref "USAGE: <who uses it, for what, how>"
 ```
+
+The `USAGE:` note goes on every task. It carries no `--criterion`, so it satisfies nothing at the gate. It
+is there so that `wf pack` shows the usage to every agent and to a resumed lead.
 
 When the project uses a tracker, link every task to its issue with `--yt`; the tracker stays the record
 of account, while the graph task is the gate around the active implementation. Flag `--high-risk` on
@@ -61,17 +73,21 @@ framing with the owner before any code is written.
 You are the lead. You do not build the code yourself. The DONE gate needs the implementer and the
 reviewer to be different models. That guarantee comes from spawning them as separate agents.
 
+Open every implementer and reviewer brief with the usage text from section 2.
+
 For each task, in order:
 
 1. **Build.** Spawn the `implementer` agent (Task tool, `subagent_type: craftline:implementer`)
    on exactly one task. It records its own model at `wf start --model`, builds to the criteria, records
    evidence, then runs `wf submit` (IN_PROGRESS to IN_REVIEW). It never marks DONE.
 2. **Review.** Spawn the `reviewer` agent on a different Claude-family model with the spec, the criteria
-   and the diff. It records `wf review --verdict pass|fail|needs-changes` on its own model. A fail or
-   needs-changes goes back to the implementer; do not argue it away.
+   and the diff. It records `wf review --verdict pass|fail|needs-changes` on its own model. Check
+   each finding against the usage before you act on it (see below). The ones that hold go back to the
+   implementer; do not argue them away.
 3. **External second opinion**, only on a bigger task (diff over the threshold) or a `--high-risk` one:
-   run the external reviewer (`scripts/grok-review` ships as the default adapter). It records an external
-   Review. An external dissent does not hard block, but it is never silently skipped.
+   run the external reviewer (`scripts/grok-review` ships as the default adapter). Pass it the usage text
+   with `--usage-file`. It records an external Review. Its findings get the same check. An external
+   dissent holds the gate until it is addressed or waived with a reason.
 4. **Gate.** You run it. Produce the task's diff, then hand it in:
    ```bash
    git -C <repo> diff origin/main...HEAD > /tmp/<task>.diff
@@ -81,6 +97,21 @@ For each task, in order:
    a passing review from a different model exists (plus the external review on a bigger task). A refusal
    is information: fix the gap, do not reach for a waiver by reflex. The two waivers (`--allow-markers`,
    `--allow-external-dissent`) each need a `--reason`. Each is recorded as evidence.
+
+**Check each finding before you send it back.** You decide what the implementer works on, so an invented
+finding that you pass on is your mistake as much as the reviewer's. A finding holds if it names a real user,
+what they do and the wrong result they get, or a criterion or project rule the change does not meet. One
+that does neither is not sent back to the implementer. Tell the owner which findings you set aside. If a fix
+would limit something users do today, that is the owner's decision, so ask first.
+
+The gate still reads the recorded verdict, so clear one that rests only on findings you set aside:
+
+- **The reviewer agent.** Tell it which findings do not hold and why, then ask once for a new verdict on the
+  same diff. Never record one yourself. If it still does not pass, escalate to the owner with the findings.
+- **The external reviewer.** Close the task with `--allow-external-dissent --reason` and name each finding you
+  set aside and why. This is what that waiver is for.
+
+After that the review is over. Do not start another round to look for more.
 
 Delegate the narrow, cheap work too. A `graph-researcher` for a fact from the graph, a `test-runner` to
 run and read a command, a `docs` agent for the write-up after the work lands. Spend your strongest model

@@ -141,7 +141,26 @@ def diff_touches_shell(diff):
     return False
 
 
-def build_prompt(spec, diff):
+def usage_section(usage):
+    """The part of the prompt that says who uses the product and what therefore counts as a finding. Pure.
+    A reviewer that does not know the real usage invents one, so with no usage text the prompt says that it
+    is missing and still holds every finding to a real situation."""
+    usage = (usage or "").strip() or (
+        "(no usage description was provided; work out from the spec and the diff who uses this and how. Do "
+        "not assume a user or an environment they give no sign of)")
+    return (
+        "=== WHO USES THIS AND HOW ===\n"
+        f"{usage}\n\n"
+        "Read that first, because it decides what counts. A finding is either a wrong result in real use or "
+        "a stated criterion or project rule the change does not meet. For a wrong result, name who the user is, what they do "
+        "and what goes wrong for them. If you cannot name a situation that really happens in this usage, do "
+        "not report it. Do not invent inputs, users or environments to make the change break. Do not ask for "
+        "limits, guards or tests for cases outside this usage. Hostile input counts only where the usage "
+        "includes attackers or untrusted input, as on a public server. A restriction that blocks something "
+        "these users ordinarily do is a defect.\n\n")
+
+
+def build_prompt(spec, diff, usage=""):
     """The review instruction given to Grok. Pure. It states the read-only intent, hands over the spec
     plus the diff and fixes the reply format so the verdict can be parsed without server-enforced structured
     output (unavailable on the Cursor-managed backend). It is deliberately directive. The diff and spec
@@ -175,9 +194,10 @@ def build_prompt(spec, diff):
         "specific line of the diff cannot be judged without one precise file; if so, open at most one or two "
         "named files and no more. Spend your effort on the verdict, not on browsing. This is a read-only "
         "review. Do not modify, create or delete any file. Do not run commands that change state.\n\n"
-        "Judge whether the change is correct and whether it meets its spec. Look for real defects: logic "
-        "errors, missing cases, a criterion the spec states but the code does not meet, weak or absent "
-        "tests and anything a careful senior reviewer would stop. Decide quickly and reply.\n\n"
+        "Judge whether the change is correct for the people who use it and whether it meets its spec. Look for "
+        "real defects: logic errors, ordinary cases it misses, a criterion the spec states but the code does "
+        "not meet and a test that does not prove the criterion it is for. Decide quickly and reply.\n\n"
+        f"{usage_section(usage)}"
         f"{shell_hint}"
         "=== SPEC AND ACCEPTANCE CRITERIA ===\n"
         f"{spec}\n\n"
@@ -188,7 +208,8 @@ def build_prompt(spec, diff):
         "after it, of the form:\n"
         '{\"verdict\": \"pass|fail|needs-changes\", \"summary\": \"one or two sentences\", '
         '\"findings\": [{\"severity\": \"high|medium|low\", \"location\": \"file:symbol\", '
-        '\"issue\": \"what is wrong and why\"}]}\n'
+        '\"issue\": \"what is wrong and why\", '
+        '\"situation\": \"who does what and what they get, or the criterion or rule that is not met\"}]}\n'
         "Use \"pass\" only if you would sign off as is. Use \"needs-changes\" for fixable issues and "
         "\"fail\" for a change that should not land. Report every finding you are confident of. Return the "
         "JSON object in this run; do not defer or ask follow-up questions."
@@ -238,6 +259,8 @@ def main(argv=None):
     ap.add_argument("--base", required=True, help="base ref of the change (diff is base..head)")
     ap.add_argument("--head", default="HEAD", help="head ref of the change (default: HEAD)")
     ap.add_argument("--spec-file", help="file with the spec and acceptance criteria to judge against")
+    ap.add_argument("--usage-file",
+                    help="file saying who uses the product, for what and how; findings are held to it")
     ap.add_argument("--private", action="store_true",
                     help="the repo is private: print the one-time training-off reminder (does not block)")
     ap.add_argument("--max-turns", type=int, default=6,
@@ -281,7 +304,14 @@ def main(argv=None):
     if args.spec_file:
         with open(args.spec_file, encoding="utf-8", errors="replace") as fh:
             spec = fh.read()
-    prompt = build_prompt(spec, diff)
+    usage = ""
+    if args.usage_file:
+        with open(args.usage_file, encoding="utf-8", errors="replace") as fh:
+            usage = fh.read()
+    if not usage.strip():
+        print("grok-review: NOTE no usage description (--usage-file), so the reviewer has to infer who uses "
+              "this. Check its findings against the real usage before acting on them.", file=sys.stderr)
+    prompt = build_prompt(spec, diff, usage)
 
     if args.private:
         print("grok-review: NOTE this repo is private, so the diff and spec go to xAI. One-time setting: "

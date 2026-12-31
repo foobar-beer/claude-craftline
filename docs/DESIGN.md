@@ -45,11 +45,14 @@ For each task in a stream, in order:
 
 1. **Frame.** The lead creates the task and writes its acceptance criteria. The criteria are the contract
    the gate checks, so they are written checkable, not aspirational. This is done with the owner, not
-   alone.
+   alone. It starts with the real usage: who uses the product, for what and how. That text is stored on
+   each task and opens every implementer and reviewer brief.
 2. **Build.** The implementer agent builds exactly one task to its criteria, records its own model,
    records evidence, then submits for review. It never marks DONE.
 3. **Review.** The reviewer agent, on a different model from the implementer, reads the spec, the criteria
    and the diff, then records a pass, fail or needs-changes verdict. It never edits the code it judges.
+   Every finding names a wrong result in real use or a criterion or project rule that is not met. The lead
+   checks each finding against the usage before it goes back to the implementer.
 4. **External second opinion**, on a bigger or high-risk task only: an outside-family reviewer records an
    independent Review. It never substitutes for the cross-model pass and is never silently skipped.
 5. **Gate.** The lead runs `wf done`. It refuses unless every requirement is met and writes nothing on a
@@ -118,7 +121,8 @@ a dissent and not a guaranteed second opinion, so a change behind an inconclusiv
 on the in-family cross-model pass alone. The adapter keeps the run bounded so a real verdict is the common
 case rather than a timeout. The diff and spec go in the prompt, the prompt tells the reviewer to answer from
 them instead of exploring the checkout and the agentic turn cap is low, so the reviewer finishes and replies
-inside the time cap on a normal task diff.
+inside the time cap on a normal task diff. The usage text goes in with `--usage-file`, ahead of the spec. It
+holds the external findings to the same rule.
 
 Shell-heavy diffs are the exception. The adapter is honest about it. A shell-and-guard change (quoting,
 globbing, `set -euo pipefail`, path-guard logic) tempts the reviewer to verify by tracing or running the
