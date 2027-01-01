@@ -17,47 +17,18 @@ from importlib.machinery import SourceFileLoader
 _SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 sys.path.insert(0, _SCRIPTS)
 wf = SourceFileLoader("wf", os.path.join(_SCRIPTS, "wf")).load_module()
-
-
-class FakeNL:
-    """A stand-in for neoizelib. cypher just echoes the query back as the 'out' handle; rows matches that
-    handle against the registered routes and returns the first canned row set whose substring is present."""
-    def __init__(self, routes):
-        self.routes = routes
-
-    def is_running(self):
-        return True
-
-    def product(self):
-        return "probe"
-
-    def read_products(self):
-        return ["probe"]
-
-    def project_json(self):
-        return {}
-
-    def cypher(self, q, params=None):
-        return True, q
-
-    def rows(self, out):
-        for substr, data in self.routes:
-            if substr in out:
-                return data
-        return []
-
-    def scalar(self, out):
-        return None
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fakeneoize  # noqa: E402
 
 
 @contextlib.contextmanager
 def _fake_graph(routes):
-    real = wf.nl
-    wf.nl = FakeNL(routes)
+    real = wf.graph.ask
+    wf.graph.ask = lambda *queries, **_: fakeneoize.answer(queries, routes)
     try:
         yield
     finally:
-        wf.nl = real
+        wf.graph.ask = real
 
 
 def _args(**kw):
@@ -83,7 +54,7 @@ def _run(fn, args):
 class TestStatusDashboard(unittest.TestCase):
     def test_status_splits_parked_on_a_human_from_the_rest(self):
         routes = [
-            ("count(*) AS n", [{"state": "IN_PROGRESS", "n": "1"}]),
+            ("count(*) AS n", [{"state": "IN_PROGRESS", "n": 1}]),
             # The status query for open escalations: two open, both on task t1, one naming criterion c1.
             ("coalesce(e.taskId,'') AS taskId, coalesce(e.criterionId,'') AS criterionId",
              [{"taskId": "t1", "criterionId": "c1"}, {"taskId": "t1", "criterionId": ""}]),
@@ -100,7 +71,7 @@ class TestStatusDashboard(unittest.TestCase):
 
     def test_status_with_no_open_escalations_prints_no_awaiting_line(self):
         routes = [
-            ("count(*) AS n", [{"state": "IN_REVIEW", "n": "1"}]),
+            ("count(*) AS n", [{"state": "IN_REVIEW", "n": 1}]),
             ("coalesce(e.taskId,'') AS taskId, coalesce(e.criterionId,'') AS criterionId", []),
             ("criteriaCount", []),
             ("coalesce(e.resolvedBy,'') AS resolvedBy, coalesce(e.at,'')", []),
@@ -173,7 +144,7 @@ class TestEscalateRefusals(unittest.TestCase):
         self.assertIn("--criterion needs --task", err)
 
     def test_unknown_criterion_refuses(self):
-        # _fetch_criterion finds no row, so the criterion is unknown.
+        # The criterion query finds no row, so the criterion is unknown.
         routes = [("MATCH (c:AcceptanceCriterion {product:$product, id:$id})", [])]
         with _fake_graph(routes):
             code, _, err = _run(wf.cmd_escalate, self._esc_args(task="t1", criterion="nope"))

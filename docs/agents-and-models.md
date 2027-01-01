@@ -45,13 +45,17 @@ floor under them.
 | --- | --- | --- | --- |
 | implementer | Read, Write, Edit, Bash, Glob, Grep | read_neo4j_cypher, get_neo4j_schema | Builds code and records work-state through the `wf` CLI (Bash). Reads the graph, never writes it directly. |
 | reviewer | Read, Bash, Glob, Grep | read_neo4j_cypher, get_neo4j_schema | No Write or Edit: a reviewer must not fix the code it is judging. Bash runs `wf review` and the checks. |
-| graph-researcher | Read, Glob, Grep | read_neo4j_cypher, get_neo4j_schema | Read-only. No Bash and no write surface; it answers graph questions and returns facts. |
+| graph-researcher | Read, Glob, Grep | read_neo4j_cypher, get_neo4j_schema, wf_pack, wf_open, wf_status | Read-only. No Bash and no write surface, so it reads tasks through the three reading `wf_*` tools; it answers graph questions and returns facts. |
 | test-runner | Read, Bash, Glob, Grep | none | Runs a command and reads its output. No Write, no Edit, no graph. |
 | docs | Read, Write, Edit, Bash, Glob, Grep | read_neo4j_cypher, get_neo4j_schema | Writes docs grounded in the code and the graph it reads. |
 
 The work-state operations (`wf start`, `submit`, `review`, `done`, `pack`) are the `wf` CLI run through
-Bash, not MCP tools, so an agent that touches work-state has Bash and the no-direct-workstate-write hook
-is what keeps that path honest. The graph read tools are named `mcp__plugin_neoize_neo4j__read_neo4j_cypher`
-and `mcp__plugin_neoize_neo4j__get_neo4j_schema`; a mistyped MCP tool name fails silently by dropping the
-tool, so a live agent run should confirm that exact spelling in the current environment before relying on
-it.
+Bash, so an agent that changes work-state has Bash and the no-direct-workstate-write hook is what keeps that
+path honest. The same operations are MCP tools of this plugin, named `mcp__plugin_craftline_wf__wf_pack` and so
+on, for a session or an agent without Bash. `wf_start` takes no model, so an implementer starts its task with
+`wf start --model`.
+
+The graph read tools belong to neoize and are named `mcp__plugin_neoize_neo4j__read_neo4j_cypher` and
+`mcp__plugin_neoize_neo4j__get_neo4j_schema`. A mistyped MCP tool name fails silently by dropping the tool.
+`tests/test_wfmcp.py` checks the `wf_*` names in the agents against the server. The neoize names need a live
+run to confirm.

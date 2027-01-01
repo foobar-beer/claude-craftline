@@ -7,19 +7,15 @@ not deferred), it blocks the stop once and says to finish it, submit it, or esca
 than stopping with work silently unfinished. It fires once per stop sequence (stop_hook_active guards the
 loop) and the 8-continuation cap is the backstop.
 
-A task that is IN_REVIEW counts as handed off, so it does not trigger the nudge. Fails open: no graph, no
-Docker or an empty board lets the stop through. Reads the Stop payload on stdin.
+A task that is IN_REVIEW counts as handed off, so it does not trigger the nudge. Fails open: no neoize, no
+graph or an empty board lets the stop through. Reads the Stop payload on stdin.
 """
 import json
 import os
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(_HERE, "..", "scripts"))
-try:
-    import neoizelib as nl
-except Exception:
-    sys.exit(0)
+sys.path.insert(0, os.path.join(_HERE, "..", "lib"))
 
 
 def main():
@@ -33,14 +29,11 @@ def main():
         sys.exit(0)
 
     try:
-        container = nl.global_container()
-        if not nl.is_running(container):
-            sys.exit(0)
-        ok, out = nl.cypher(
+        import graph
+        tasks = graph.ask(
             "MATCH (t:Task) WHERE t.product IN $products AND t.state = 'IN_PROGRESS' "
             "RETURN t.id AS id, t.title AS title",
-            use_container=container, timeout=15)
-        tasks = nl.rows(out) if ok else []
+            server="global", timeout=14)["results"][0]
     except Exception:
         sys.exit(0)
 

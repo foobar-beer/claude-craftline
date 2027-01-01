@@ -69,3 +69,24 @@ def can_transition(frm, to):
     and DEFERRED (evidence, review, approval) are enforced separately by wf; this only answers whether the
     edge exists at all."""
     return to in TRANSITIONS.get(frm, [])
+
+
+def typed(label, props):
+    """The properties of one exported record with the types the schema gives them. An export written by
+    neoize 0.18 or older holds every value as text, so "false" and "3" become false and 3 again. A value
+    that has its type already and a property the schema does not name stay as they are."""
+    known = (_DEFS.get(label) or {}).get("properties", {})
+    return {k: _from_text(v, known.get(k, {}).get("type")) if isinstance(v, str) else v
+            for k, v in props.items()}
+
+
+def _from_text(text, kind):
+    if kind == "boolean" and text.lower() in ("true", "false"):
+        return text.lower() == "true"
+    if kind == "number":
+        for number in (int, float):
+            try:
+                return number(text)
+            except ValueError:
+                pass
+    return text

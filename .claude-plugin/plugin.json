@@ -7,5 +7,26 @@
   "homepage": "https://github.com/foobar-beer/claude-craftline",
   "repository": "https://github.com/foobar-beer/claude-craftline",
   "license": "MIT",
-  "keywords": ["claude-code", "hooks", "enforcement", "operating-model", "governance"]
+  "keywords": ["claude-code", "hooks", "enforcement", "operating-model", "governance"],
+  "dependencies": [
+    { "name": "neoize", "marketplace": "foobar-beer", "version": ">=0.18.0" }
+  ],
+  "userConfig": {
+    "neo4j_container": {
+      "type": "string",
+      "title": "Neo4j container name",
+      "description": "Only if you changed it in the options of neoize: the same value as there. Otherwise leave it empty."
+    },
+    "neo4j_user": {
+      "type": "string",
+      "title": "Neo4j user",
+      "description": "Only if you changed it in the options of neoize: the same value as there. Otherwise leave it empty."
+    },
+    "neo4j_password": {
+      "type": "string",
+      "title": "Neo4j password",
+      "description": "Only if you changed it in the options of neoize: the same value as there. Otherwise leave it empty.",
+      "sensitive": true
+    }
+  }
 }

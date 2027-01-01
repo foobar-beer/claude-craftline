@@ -1,0 +1,98 @@
+{
+  "product": "fixture",
+  "exportedAt": "2027-01-01T14:45:34.444+01:00",
+  "nodes": {
+    "Stream": [
+      {
+        "created": "2027-01-01T14:45:27.495+01:00",
+        "product": "fixture",
+        "id": "s1",
+        "title": "Made by 0.17.1",
+        "status": "open"
+      }
+    ],
+    "Task": [
+      {
+        "highRisk": "true",
+        "state": "IN_PROGRESS",
+        "streamId": "s1",
+        "ytIssue": "X-1",
+        "updated": "2027-01-01T14:45:30.413+01:00",
+        "implementerModel": "opus",
+        "title": "Says \"hi\", then more",
+        "product": "fixture",
+        "id": "t1",
+        "created": "2027-01-01T14:45:28.122+01:00"
+      },
+      {
+        "id": "t2",
+        "state": "TODO",
+        "updated": "2027-01-01T14:45:28.627+01:00",
+        "product": "fixture",
+        "title": "Second",
+        "created": "2027-01-01T14:45:28.627+01:00",
+        "streamId": "s1"
+      }
+    ],
+    "AcceptanceCriterion": [
+      {
+        "text": "it works",
+        "kind": "test",
+        "product": "fixture",
+        "id": "c1",
+        "taskId": "t1"
+      },
+      {
+        "text": "the owner agrees",
+        "kind": "manual",
+        "product": "fixture",
+        "id": "c2",
+        "taskId": "t1"
+      }
+    ],
+    "Evidence": [
+      {
+        "ref": "run \"x\", exit 0\nsecond line",
+        "taskId": "t1",
+        "kind": "command",
+        "at": "2027-01-01T14:45:31.060+01:00",
+        "criterionId": "c1",
+        "product": "fixture",
+        "id": "e1"
+      }
+    ],
+    "Escalation": [
+      {
+        "at": "2027-01-01T14:45:31.867+01:00",
+        "criterionId": "c2",
+        "product": "fixture",
+        "id": "esc1",
+        "taskId": "t1",
+        "reason": "Which name?",
+        "raisedBy": "agent",
+        "resolved": "false"
+      },
+      {
+        "at": "2027-01-01T14:45:33.409+01:00",
+        "resolvedBy": "owner",
+        "product": "fixture",
+        "id": "esc2",
+        "taskId": "t1",
+        "reason": "Old question",
+        "raisedBy": "agent",
+        "resolved": "true"
+      }
+    ],
+    "Session": [
+      {
+        "product": "fixture",
+        "id": "sess",
+        "role": "unknown",
+        "lastTrigger": "auto",
+        "compactCount": "1",
+        "startedAt": "2027-01-01T14:45:33+01:00",
+        "lastCompactAt": "2027-01-01T14:45:33+01:00"
+      }
+    ]
+  }
+}

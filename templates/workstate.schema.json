@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/foobar-beer/claude-neoize/workstate.schema.json",
-  "title": "claude-neoize work-state",
+  "$id": "https://github.com/foobar-beer/claude-craftline/workstate.schema.json",
+  "title": "craftline work-state",
   "description": "The execution-state layer: Streams, Tasks and the evidence that a Task is genuinely done. It sits beside the knowledge layer (Lessons, Topics, Operations) in the same per-product graph; every node carries the product discriminant and is keyed on {product, id}. YouTrack stays the tracker of record: a Task references its YouTrack issue via ytIssue. Transitions to DONE and DEFERRED happen only through the wf CLI, which checks the gated conditions below; no free Cypher writes these labels. The wf tool and wfschema.py read this file, so the enforced contract cannot drift from the documented one.",
 
   "task_states": ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "DEFERRED", "BLOCKED", "CANCELLED"],
@@ -160,7 +160,10 @@
         "product": { "type": "string" },
         "role": { "type": "string", "description": "lead, implementer, reviewer, graph-researcher, test-runner, docs." },
         "model": { "type": "string" },
-        "startedAt": { "type": "string" }
+        "startedAt": { "type": "string" },
+        "lastCompactAt": { "type": "string" },
+        "lastTrigger": { "type": "string" },
+        "compactCount": { "type": "number", "description": "How many times the session was compacted." }
       }
     },
     "UsageSample": {

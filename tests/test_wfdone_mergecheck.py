@@ -2,7 +2,7 @@
 """Integration test for the fresh-merge-check enforcement in `wf done`.
 
 The DONE gate now refuses a code task whose merge into current origin/main is unproven. These tests drive
-`cmd_done` with the graph readers and the git base-sha resolver stubbed on the loaded module, so the wiring
+`cmd_done` with graph.ask and the git base-sha resolver stubbed on the loaded module, so the wiring
 is exercised (which inputs the gate fetches, how it reacts, what it records) without a live Neo4j or a repo.
 The pure decision is covered separately in test_wfgate.py; this proves cmd_done uses it correctly.
 
@@ -20,6 +20,8 @@ from importlib.machinery import SourceFileLoader
 _SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 sys.path.insert(0, _SCRIPTS)
 wf = SourceFileLoader("wf", os.path.join(_SCRIPTS, "wf")).load_module()  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fakeneoize  # noqa: E402
 
 HEAD = "f1be6d357d093e71bac0cb244b9a9e4d5c48046c"
 OLD = "0000000000000000000000000000000000000000"
@@ -30,34 +32,34 @@ BR2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 class TestDoneMergeCheckEnforcement(unittest.TestCase):
     def setUp(self):
         # A task that satisfies every OTHER DONE requirement, so only the merge-check rule is under test.
-        self._patch("_require_container", lambda: True)
-        self._patch("_fetch_task", lambda tid: {"state": "IN_REVIEW", "implementerModel": "claude-opus-4-8",
-                                                 "highRisk": ""})
-        self._patch("_fetch_children", self._children)
-        self._patch("_fetch_reviews", lambda tid: [
-            {"id": "r1", "verdict": "pass", "reviewer": "claude-sonnet-5-5",
-             "implementerModel": "", "at": "2026-12-15T10:00:00"}])
         self.transitions = []
-        self._patch("_transition", lambda tid, to: (self.transitions.append((tid, to)) or (True, "ok")))
         self.evidence = []
-        self._patch("_merge_node", lambda label, nid, props: (self.evidence.append((label, props)) or (True, "")))
-        self._patch("_merge_rel", lambda *a: (True, ""))
+        self.latest_mc = None
+        self._patch(wf.graph, "ask", self._ask)
 
-    def _patch(self, name, fn):
-        original = getattr(wf, name)
-        self.addCleanup(setattr, wf, name, original)
-        setattr(wf, name, fn)
+    def _patch(self, where, name, fn):
+        self.addCleanup(setattr, where, name, getattr(where, name))
+        setattr(where, name, fn)
 
-    @staticmethod
-    def _children(task_id, label, rel, extra_cols=""):
-        if label == "AcceptanceCriterion":
-            return [{"id": "c1", "text": "the thing", "kind": "artifact"}]
-        if label == "Evidence":
-            return [{"id": "e1", "criterionId": "c1", "kind": "test"}]
-        return []
+    def _ask(self, *queries, **_):
+        for text, params in queries:
+            if "MERGE (n:Evidence" in text:
+                self.evidence.append(params["props"])
+            elif "SET t.state=$state" in text:
+                self.transitions.append((params["id"], params["state"]))
+        return fakeneoize.answer(queries, [
+            ("SET t.state=$state", [{"was": "IN_REVIEW"}]),
+            ("t.streamId AS streamId", [{"id": "t1", "state": "IN_REVIEW", "title": "T", "streamId": "s",
+                                         "ytIssue": "", "highRisk": "", "implementerModel": "claude-opus-4-8"}]),
+            ("HAS_CRITERION", [{"id": "c1", "text": "the thing", "kind": "artifact"}]),
+            ("-[:HAS_EVIDENCE]->(c:Evidence)", [{"id": "e1", "criterionId": "c1", "kind": "test"}]),
+            ("(r:Review)", [{"id": "r1", "verdict": "pass", "reviewer": "claude-sonnet-5-5",
+                             "implementerModel": "", "at": "2026-12-15T10:00:00"}]),
+            ("HAS_MERGE_CHECK", [self.latest_mc] if self.latest_mc else []),
+            ("MERGE (n:Evidence", [{"id": "ev"}])])
 
     def _args(self, diff_text, latest_mc, current_base, current_branch=None, allow_stale=False, reason=None):
-        self._patch("_fetch_latest_merge_check", lambda tid: latest_mc)
+        self.latest_mc = latest_mc
         branch_ref = latest_mc.get("branch") if latest_mc else None
 
         def ref_sha(ref, repo):
@@ -66,7 +68,7 @@ class TestDoneMergeCheckEnforcement(unittest.TestCase):
             if branch_ref and ref == branch_ref:
                 return current_branch
             return None
-        self._patch("_current_ref_sha", ref_sha)
+        self._patch(wf, "_current_ref_sha", ref_sha)
         path = os.path.join(tempfile.mkdtemp(prefix="wf-done-"), "d.diff")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(diff_text)
@@ -125,9 +127,22 @@ class TestDoneMergeCheckEnforcement(unittest.TestCase):
                                           allow_stale=True, reason="hotfix cherry-picked straight to main"))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.transitions, [("t1", "DONE")])
-        waivers = [p for label, p in self.evidence
-                   if label == "Evidence" and "merge-check WAIVED" in p.get("ref", "")]
+        waivers = [p for p in self.evidence if "merge-check WAIVED" in p["ref"]]
         self.assertEqual(len(waivers), 1)
+
+    def test_a_rejected_evidence_write_leaves_the_task_open(self):
+        args = self._args("", latest_mc=None, current_base=None)
+        answers = self._ask
+
+        def ask(*queries, **_):
+            if "MERGE (n:Evidence" in queries[0][0]:
+                self.assertIn("SET t.state=$state", queries[-1][0])  # the transition goes last
+                raise wf.graph.QueryFailed("constraint violated")
+            return answers(*queries)
+        self._patch(wf.graph, "ask", ask)
+        code, text = self._run(args)
+        self.assertEqual(code, 1)
+        self.assertIn("constraint violated; task NOT marked DONE", text)
 
     def test_waiver_requires_a_reason(self):
         code, text = self._run(self._args(self.CODE_DIFF, latest_mc=None, current_base=HEAD,

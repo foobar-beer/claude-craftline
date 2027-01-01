@@ -94,12 +94,9 @@ def _refresh_workstate(report):
     """Refresh ~/.neoize/workstate from the live graph before we copy it. `wf export` is product-scoped,
     so a single run would refresh only the product the current directory resolves to and leave every other
     product's export as of its last run. We enumerate the graph's products and export each, and say plainly
-    what was and was not refreshed. Best effort: if wf or the graph is unavailable, the existing exports in
+    what was and was not refreshed. Best effort: if the graph is unavailable, the existing exports in
     ~/.neoize are still captured, and that is reported rather than passed over in silence."""
-    wf = shutil.which("wf")
-    if not wf:
-        report.skip("wf not on PATH: ~/.neoize work-state is not refreshed; the last exports are captured")
-        return
+    wf = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wf")
     products = _known_products()
     if not products:
         try:

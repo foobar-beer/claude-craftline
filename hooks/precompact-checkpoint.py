@@ -17,11 +17,7 @@ import sys
 from datetime import datetime
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(_HERE, "..", "scripts"))
-try:
-    import neoizelib as nl
-except Exception:
-    nl = None
+sys.path.insert(0, os.path.join(_HERE, "..", "lib"))
 
 
 def main():
@@ -32,27 +28,21 @@ def main():
     session_id = payload.get("session_id") or "current"
     trigger = payload.get("trigger") or ""
 
-    tasks = []
-    if nl is not None:
-        try:
-            container = nl.global_container()
-            if nl.is_running(container):
-                now = datetime.now().astimezone().isoformat(timespec="seconds")
-                role = os.environ.get("NEOIZE_ROLE") or "unknown"
-                nl.cypher(
-                    "MERGE (s:Session {product:$product, id:$sid}) "
-                    "SET s.role=coalesce(s.role,$role), s.startedAt=coalesce(s.startedAt,$now), "
-                    "s.lastCompactAt=$now, s.lastTrigger=$trig, "
-                    "s.compactCount=coalesce(s.compactCount,0)+1",
-                    {"sid": session_id, "role": role, "now": now, "trig": trigger},
-                    use_container=container, timeout=15)
-                ok, out = nl.cypher(
-                    "MATCH (t:Task) WHERE t.product IN $products AND t.state IN ['IN_PROGRESS','IN_REVIEW'] "
-                    "RETURN t.id AS id, t.state AS state, t.title AS title ORDER BY t.state",
-                    use_container=container, timeout=15)
-                tasks = nl.rows(out) if ok else []
-        except Exception:
-            tasks = []
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    try:
+        import graph
+        # toInteger, because a count restored by an older `wf import` is text and "3" + 1 would be "31".
+        tasks = graph.ask(
+            "MATCH (t:Task) WHERE t.product IN $products AND t.state IN ['IN_PROGRESS','IN_REVIEW'] "
+            "RETURN t.id AS id, t.state AS state, t.title AS title ORDER BY t.state",
+            ("MERGE (s:Session {product:$product, id:$sid}) "
+             "SET s.role=coalesce(s.role,$role), s.startedAt=coalesce(s.startedAt,$now), "
+             "s.lastCompactAt=$now, s.lastTrigger=$trig, "
+             "s.compactCount=toInteger(coalesce(s.compactCount,0))+1",
+             {"sid": session_id, "role": os.environ.get("NEOIZE_ROLE") or "unknown", "now": now, "trig": trigger}),
+            server="global", timeout=14)["results"][0]
+    except Exception:
+        tasks = []
 
     lines = ["When you summarise this conversation, preserve these exactly and do not round any of them up:",
              "- The standing rules in the injected rules block. They bind and must not be dropped in the summary."]

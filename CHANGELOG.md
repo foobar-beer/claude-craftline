@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `wf`, the DONE gate, the `wf_*` tools, the status command, the open tasks at session start, the stop reminder and the task part of the compaction summary now come with craftline. Every command, flag and output is the same and existing tasks carry on. The status command is `/craftline:status`.
+- craftline depends on neoize 0.18.0 or newer. Add its marketplace first: `/plugin marketplace add foobar-beer/claude-neoize`. Without it `wf` says what to install.
+- `wf` needs nothing on your PATH. Claude Code finds it in every session and every subagent. If you once linked `wf` into a folder on your PATH, remove that link, because it is found first.
+- A failed query stops `wf export` and `wf backup` with an error and the last good file stays. So does a graph with no tasks in it. `wf import` reports a failure instead of finishing quietly.
+- An import gives true/false and number values their type back, so an open escalation still shows as open. This also holds for older export files and for tasks an older version imported.
+- A text that ends in a backslash stays as you wrote it.
+- New options for the Neo4j container, user and password. Set them only if you changed them in neoize.
+
 ## 0.2.2
 
 - The reviewer learns who uses the product and how before it reads the diff. Every finding names a wrong result in real use or a criterion or project rule that is not met.

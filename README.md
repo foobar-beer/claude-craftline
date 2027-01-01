@@ -7,8 +7,8 @@ criteria, builds and reviews through subagents on different models, then reaches
 that refuses a self-report. The standing rules are re-injected so they survive compaction. A set of
 engineering hooks turn the load-bearing rules into deterministic guards rather than advisory context.
 
-It is built on the [neoize](https://github.com/foobar-beer/claude-neoize) knowledge graph, which holds the
-work-state and the gate. It pairs with plainvoice for writing: craftline's content commands delegate the
+It is built on the [neoize](https://github.com/foobar-beer/claude-neoize) knowledge graph, which stores the
+work-state. It pairs with plainvoice for writing: craftline's content commands delegate the
 authoring and the reading audit to plainvoice when it is installed.
 
 ## What it gives you
@@ -27,8 +27,8 @@ authoring and the reading audit to plainvoice when it is installed.
 
 ## Requirements
 
-- [neoize](https://github.com/foobar-beer/claude-neoize), which provides the knowledge graph, the `wf`
-  CLI and the DONE gate craftline drives.
+- [neoize](https://github.com/foobar-beer/claude-neoize) 0.18.0 or newer, which runs the knowledge graph
+  craftline keeps its tasks in.
 - plainvoice (optional), for the writing path. Craftline's core works without it; only the content
   commands need it, which skip cleanly when it is absent.
 
@@ -62,9 +62,9 @@ real. See [`docs/agents-and-models.md`](docs/agents-and-models.md) for the roste
 
 ## How it fits together
 
-- **neoize** owns the graph, the work-state nodes and the `wf` gate.
-- **craftline** owns the operating model: the lead, the subagent roster, the session commands, the
-  standing-rules injection and the engineering guard hooks.
+- **neoize** owns the graph and the interface other plugins reach it through.
+- **craftline** owns the operating model: the work-state, the `wf` CLI and its gate, the lead, the subagent
+  roster, the session commands, the standing-rules injection and the engineering guard hooks.
 - **plainvoice** owns writing: the author's voice, the brief, the writer and the independent readers.
 
 The full architecture is in [`docs/DESIGN.md`](docs/DESIGN.md).

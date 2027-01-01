@@ -27,6 +27,8 @@ from importlib.machinery import SourceFileLoader
 _SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 sys.path.insert(0, _SCRIPTS)
 wf = SourceFileLoader("wf", os.path.join(_SCRIPTS, "wf")).load_module()  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fakeneoize  # noqa: E402
 
 # A dependency-free suite runner committed into the fixture repo. It runs every test_*.py in the working
 # directory quietly and exits non-zero if any of them fails, standing in for a real project's test command.
@@ -155,22 +157,18 @@ class TestMergeCheck(unittest.TestCase):
         # is exactly what the DONE gate reads to require a fresh pass. The graph writes are stubbed so no
         # live Neo4j is needed; the real base sha comes from git.
         recorded = []
-        originals = {name: getattr(wf, name) for name in
-                     ("_require_container", "_node_exists", "_merge_node", "_merge_rel")}
-        try:
-            wf._require_container = lambda: True
-            wf._node_exists = lambda label, nid: True
-            wf._merge_node = lambda label, nid, props: (recorded.append((label, props)) or (True, ""))
-            wf._merge_rel = lambda *a: (True, "")
-            ns = argparse.Namespace(repo=self.repo, branch="pr33", base="main", fetch=False, task="t1",
-                                    test_cmd=f"{sys.executable} run_suite.py")
-            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-                code = wf.cmd_merge_check(ns)
-        finally:
-            for name, fn in originals.items():
-                setattr(wf, name, fn)
+
+        def ask(*queries, **_):
+            recorded.extend(params["props"] for text, params in queries if "MERGE (n:MergeCheck" in text)
+            return fakeneoize.answer(queries, [("(n:Task", [{"id": "t1"}]), ("MERGE (n:MergeCheck", [{"id": "mc"}])])
+        self.addCleanup(setattr, wf.graph, "ask", wf.graph.ask)
+        wf.graph.ask = ask
+        ns = argparse.Namespace(repo=self.repo, branch="pr33", base="main", fetch=False, task="t1",
+                                test_cmd=f"{sys.executable} run_suite.py")
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            code = wf.cmd_merge_check(ns)
         self.assertEqual(code, 1)
-        rows = [p for label, p in recorded if label == "MergeCheck"]
+        rows = recorded
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["verdict"], "fail")
         self.assertEqual(rows[0]["taskId"], "t1")

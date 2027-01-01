@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for `wf rename-product`: the sanctioned in-place relabel of a product's work-state.
 
-No graph or docker is needed. nl.cypher is stubbed by a small in-memory FakeGraph that answers the three
-query shapes the command uses (read source ids, detect target collisions, relabel in place) and the real
-nl.rows parses the plain-format text the fake returns, so the command's own parsing stays in the loop. The
-module is loaded by path because the CLI file is named `wf` with no .py extension.
+No graph or docker is needed. graph.ask is stubbed by a small in-memory FakeGraph that answers the two query
+shapes the command uses (read the source ids with their collisions, relabel in place). The module is loaded by
+path because the CLI file is named `wf` with no .py extension.
 
 Run with: python3 tests/test_wfrename.py
 """
@@ -22,12 +21,6 @@ sys.path.insert(0, _SCRIPTS)
 wf = SourceFileLoader("wf", os.path.join(_SCRIPTS, "wf")).load_module()  # noqa: E402
 
 
-def _plain(ids):
-    """A cypher-shell --format plain result for a single `id` column, which the real nl.rows parses."""
-    lines = ["id"] + [f'"{i}"' for i in ids]
-    return "\n".join(lines)
-
-
 class FakeGraph:
     """An in-memory stand-in for the graph: label -> product -> set of ids. It interprets the exact query
     shapes cmd_rename_product issues and records every relabel write, so a test can assert that a refusal
@@ -40,34 +33,27 @@ class FakeGraph:
     def ids(self, label, product):
         return self.nodes.get(label, {}).get(product, set())
 
-    def cypher(self, query, params=None):
-        params = params or {}
+    def ask(self, *queries, **_):
+        return {"results": [self._run(*q) for q in queries]}
+
+    def _run(self, query, params):
         label = re.search(r"\(n:(\w+)\)", query).group(1)
+        src, dst = params["src"], params["dst"]
+        ids = set(self.ids(label, src))
         if "SET n.product" in query:
-            src, dst = params["src"], params["dst"]
-            moving = set(self.ids(label, src))
-            self.nodes.setdefault(label, {}).setdefault(dst, set()).update(moving)
+            self.nodes.setdefault(label, {}).setdefault(dst, set()).update(ids)
             self.nodes[label][src] = set()
-            self.set_calls.append((label, len(moving)))
-            return True, ""
-        if "AND n.id IN $ids" in query:
-            dst, wanted = params["dst"], set(params["ids"])
-            return True, _plain(sorted(self.ids(label, dst) & wanted))
-        return True, _plain(sorted(self.ids(label, params["src"])))
+            self.set_calls.append((label, len(ids)))
+            return []
+        return [{"id": i, "clash": i in self.ids(label, dst)} for i in sorted(ids)]
 
 
 class RenameProductBase(unittest.TestCase):
     def setUp(self):
-        self._is_running = wf.nl.is_running
-        self._cypher = wf.nl.cypher
-        wf.nl.is_running = lambda *a, **k: True
-
-    def tearDown(self):
-        wf.nl.is_running = self._is_running
-        wf.nl.cypher = self._cypher
+        self.addCleanup(setattr, wf.graph, "ask", wf.graph.ask)
 
     def _run(self, graph, src, dst):
-        wf.nl.cypher = graph.cypher
+        wf.graph.ask = graph.ask
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = wf.cmd_rename_product(types.SimpleNamespace(src=src, dst=dst))
