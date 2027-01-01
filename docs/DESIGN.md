@@ -158,10 +158,10 @@ and never an old one in another place. A configuration that an administrator put
 
 A review that is stopped with SIGTERM, SIGHUP or Ctrl-C ends the reviewer with everything it started, removes
 the checkout and records nothing. The end of the shell that waits for it counts as a stop too, because a stop
-can reach only that shell. A review put in the background with `&` or `nohup` goes on. SIGKILL cannot be caught.
-Sent to the process group it ends the reviewer and leaves the checkout registered, which `git worktree prune`
-clears once the folder is gone. Sent only to the review process it leaves the reviewer running until it is
-finished.
+can reach only that shell. To let a review outlive its shell, start it with `nohup` or as a background task of
+Claude Code. A plain `&` in an interactive shell is not enough. SIGKILL cannot be caught. Sent to the process
+group it ends the reviewer and leaves the checkout registered, which `git worktree prune` clears once the folder
+is gone. Sent only to the review process it leaves the reviewer running until it is finished.
 
 Codex runs in its read-only sandbox, may read the files around the diff and answers in a fixed JSON form. Its
 reasoning effort is `high` unless `--effort` says otherwise. In a trial with the default of the model it hardly

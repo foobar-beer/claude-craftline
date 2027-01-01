@@ -188,8 +188,9 @@ class _Stop:
         for s in stops:
             if s not in ignored:
                 signal.signal(s, lambda number, frame: setattr(self, "signal", number))
-        # A stop can reach only the shell that waits for the review, which shows as a new parent. A review put in
-        # the background with & or nohup is meant to outlive its shell. The shell ignores a signal for those.
+        # A stop can reach only the shell that waits for the review, which shows as a new parent. With nohup the
+        # review is meant to outlive its shell. An ignored signal shows that, also after & in a script. An
+        # interactive shell ignores none for &, so there the end of the shell stops the review.
         self.parent = None if ignored else os.getppid()
 
     def check(self):
@@ -223,17 +224,21 @@ def run_reviewer(cmd, timeout, text=None, cwd=None, env=None):
     """Run the CLI of a reviewer with `text` on stdin. Raises subprocess.TimeoutExpired after `timeout` seconds
     and Stopped when the review is stopped. Nothing it started is left running then, because that would go on
     using the subscription."""
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=None if text is None else subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                            errors="replace")
+    # The text is a file and not a pipe. communicate() writes to a pipe only in its first call, so a reviewer that
+    # starts to read later would wait for the rest forever. What it prints is collected across all calls.
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as stdin:
+        stdin.write(text or "")
+        stdin.seek(0)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=None if text is None else stdin,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                errors="replace")
     deadline = time.monotonic() + timeout
     try:
         while True:
             try:
-                out, err = proc.communicate(text, timeout=max(0, min(0.5, deadline - time.monotonic())))
+                out, err = proc.communicate(timeout=max(0, min(0.5, deadline - time.monotonic())))
                 break
             except subprocess.TimeoutExpired:
-                text = None  # the first call keeps what it has not written yet
                 _stop.check()
                 if time.monotonic() >= deadline:
                     raise

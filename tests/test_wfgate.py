@@ -13,6 +13,11 @@ class TestScanDiff(unittest.TestCase):
         diff = "+++ b/a.py\n+def f():\n+    return 1\n-    return 0\n context line\n"
         self.assertEqual(wfgate.scan_diff(diff), [])
 
+    def test_an_added_line_that_starts_with_two_pluses_is_scanned(self):
+        diff = ("diff --git a/a.cpp b/a.cpp\n--- a/a.cpp\n+++ b/unfinished.cpp\n@@ -1 +1,2 @@\n"
+                " {\n+++counter; // unfinished\n")
+        self.assertEqual(wfgate.scan_diff(diff, ["unfinished"]), [("unfinished", 6, "++counter; // unfinished")])
+
     def test_finds_marker_only_in_added_lines(self):
         diff = ("+++ b/a.py\n"
                 "+    # TODO: finish this\n"
@@ -395,6 +400,17 @@ class TestDriftFindings(unittest.TestCase):
         tasks = [{"id": "t1", "state": "IN_REVIEW", "criteriaCount": 1}]
         codes = {f["code"] for f in wfgate.drift_findings(tasks, [], rev)}
         self.assertIn("DRIFT_REVIEW_DISAGREEMENT", codes)
+
+    def test_an_inconclusive_run_does_not_hide_the_dissent_the_gate_holds_on(self):
+        def codes(*external):
+            rev = [{"taskId": "t1", "verdict": "pass", "reviewer": "sonnet", "at": "2026-12-09T10:00:00"}]
+            rev += [{"taskId": "t1", "verdict": v, "reviewer": "codex", "at": f"2026-12-09T1{i}:00:00"}
+                    for i, v in enumerate(external, start=1)]
+            return {f["code"] for f in wfgate.drift_findings([{"id": "t1", "state": "IN_REVIEW", "criteriaCount": 1}],
+                                                             [], rev)}
+        self.assertIn("DRIFT_REVIEW_DISAGREEMENT", codes("needs-changes", "inconclusive"))
+        self.assertNotIn("DRIFT_REVIEW_DISAGREEMENT", codes("needs-changes", "inconclusive", "pass"))
+        self.assertNotIn("DRIFT_REVIEW_DISAGREEMENT", codes("inconclusive"))
 
     def test_fix_then_pass_round_trip_is_not_disagreement(self):
         # The normal flow: a reviewer says needs-changes, the fix lands, the SAME reviewer later passes.

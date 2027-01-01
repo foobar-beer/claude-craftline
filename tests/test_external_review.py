@@ -46,10 +46,15 @@ if argv[:2] == ["login", "status"]:
     sys.exit(plan.get("login_exit", said == "Not logged in"))
 value = lambda flag: argv[argv.index(flag) + 1]
 checkout = value("--cd")
+time.sleep(plan.get("reads_after", 0))
 json.dump({{"argv": argv, "env": sorted(os.environ), "prompt": sys.stdin.read(), "checkout": checkout,
            "code": open(os.path.join(checkout, "a.py")).read(), "schema": json.load(open(value("--output-schema")))}},
           open(os.path.join(here, "codex-call.json"), "w"))
 {HANG}time.sleep(plan.get("takes", 0))
+for _ in range(plan.get("chatter", 0)):
+    for stream in (sys.stdout, sys.stderr):
+        print("x" * 300_000, file=stream, flush=True)
+    time.sleep(0.6)
 for event in plan.get("events", []):
     print(json.dumps(event))
 if plan.get("answer") is not None:
@@ -266,6 +271,23 @@ class TestCodexReview(ReviewCase):
         with open(os.path.join(self.bin, "pids"), encoding="utf-8") as fh:
             self.assertGone(fh.read().split())
         self.assertNoCheckoutLeft()
+
+    def test_a_long_prompt_arrives_whole_when_codex_reads_it_late(self):
+        spec = os.path.join(self.tmp, "spec.md")
+        with open(spec, "w", encoding="utf-8") as fh:
+            fh.write("a criterion with an \u00e1\n" * 10_000 + "the last criterion\n")
+        self.plan(answer=answer("pass"), reads_after=1.2)
+        proc = self.run_script("codex-review", "--spec-file", spec, "--timeout", "8")
+        self.assertEqual(self.recorded()[:2], ("codex", "pass"), proc.stdout)
+        prompt = self.codex_call()["prompt"]
+        self.assertGreater(len(prompt), 200_000)
+        self.assertIn("the last criterion", prompt)
+        self.assertTrue(prompt.endswith("do not defer or ask follow-up questions."), prompt[-80:])
+
+    def test_a_lot_of_output_over_several_waits_does_not_block_and_is_read_to_the_end(self):
+        self.plan(chatter=4, events=[{"type": "turn.failed", "error": {"message": "the very last line"}}], exit=1)
+        self.run_script("codex-review", "--timeout", "10")
+        self.assertIn("the very last line", self.recorded()[2])
 
     def test_the_gate_takes_every_codex_verdict_as_the_external_review(self):
         task = {"state": "IN_REVIEW", "implementerModel": "opus"}

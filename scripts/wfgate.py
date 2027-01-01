@@ -38,17 +38,42 @@ def _marker_re(marker):
     return re.compile(re.escape(marker), re.IGNORECASE)
 
 
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def _added_lines(diff_text):
+    """(line number, text without the '+', path of its file) for each added line of a unified diff, from git or
+    from diff -u. Pure. The line counts of each @@ header say where its hunk ends, so an added '++counter;' is an
+    added line and only a '+++' line outside a hunk names a file. Added lines without any header count too, with
+    an empty path."""
+    old = new = 0  # what the current hunk still has
+    path = ""
+    for i, line in enumerate((diff_text or "").split("\n"), start=1):
+        hunk = _HUNK.match(line)
+        if hunk:
+            old, new = (int(count or 1) for count in hunk.groups())
+        elif line.startswith("diff --git "):
+            old = new = 0
+        elif old > 0 or new > 0:
+            old -= line[:1] in ("-", " ")
+            new -= line[:1] in ("+", " ")
+            if line[:1] == "+":
+                yield i, line[1:], path
+        elif line.startswith("+++ "):
+            # git quotes a name with special characters. After a tab comes a date or nothing.
+            path = line[4:].split("\t")[0].strip().strip('"')
+        elif line.startswith("+") and not line.startswith("+++"):
+            yield i, line[1:], path
+
+
 def scan_diff(diff_text, markers=None):
-    """Scan the ADDED lines of a unified diff (lines starting with a single '+', not '+++') for
-    provisional-work markers. Returns a list of (marker, line_index, line_text). Context and removed lines
-    are ignored, so only code the change introduces is judged. Empty list means clean."""
+    """Scan the ADDED lines of a unified diff (see _added_lines) for provisional-work markers. Returns
+    a list of (marker, line_index, line_text). Context and removed lines are ignored, so only code the change
+    introduces is judged. Empty list means clean."""
     markers = markers or DEFAULT_MARKERS
     compiled = [(m, _marker_re(m)) for m in markers]
     findings = []
-    for i, line in enumerate((diff_text or "").splitlines(), start=1):
-        if not line.startswith("+") or line.startswith("+++"):
-            continue
-        added = line[1:]
+    for i, added, _ in _added_lines(diff_text):
         for m, rx in compiled:
             if rx.search(added):
                 findings.append((m, i, added.strip()))
@@ -68,9 +93,6 @@ _CODE_TXT = ("requirements*.txt", "cmakelists.txt")
 EXTERNAL_REVIEW = os.path.join(os.path.dirname(os.path.realpath(__file__)), "external-review")
 
 
-_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
-
-
 def is_documentation(path):
     """Whether the file at `path` is documentation for the size rule. Pure."""
     name = path.rsplit("/", 1)[-1].lower()
@@ -78,27 +100,8 @@ def is_documentation(path):
 
 
 def added_line_count(diff_text):
-    """Number of added lines outside documentation in a unified diff, from git or from diff -u. Pure. The line
-    counts of each @@ header say where its hunk ends, so an added '++counter;' is code and only a '+++' line
-    outside a hunk names a file. Added lines without any header count as code."""
-    n = old = new = 0  # old and new are what the current hunk still has
-    documentation = False
-    for line in (diff_text or "").split("\n"):
-        hunk = _HUNK.match(line)
-        if hunk:
-            old, new = (int(count or 1) for count in hunk.groups())
-        elif line.startswith("diff --git "):
-            old = new = 0
-        elif old > 0 or new > 0:
-            old -= line[:1] in ("-", " ")
-            new -= line[:1] in ("+", " ")
-            n += line[:1] == "+" and not documentation
-        elif line.startswith("+++ "):
-            # git quotes a name with special characters. After a tab comes a date or nothing.
-            documentation = is_documentation(line[4:].split("\t")[0].strip().strip('"'))
-        elif line.startswith("+") and not line.startswith("+++") and not documentation:
-            n += 1
-    return n
+    """Number of added lines outside documentation in a unified diff (see _added_lines). Pure."""
+    return sum(not is_documentation(path) for _, _, path in _added_lines(diff_text))
 
 
 def is_bigger_task(diff_text, high_risk=False, threshold=DEFAULT_BIGGER_TASK_LINES):
@@ -552,7 +555,8 @@ def drift_findings(tasks, escalations, reviews, approver="owner",
     for tid, rs in by_task.items():
         if task_state.get(tid) in TERMINAL:
             continue
-        latest = _latest_by_reviewer(rs)
+        # An external reviewer stands for the same verdict here as in the gate.
+        latest = {**_latest_by_reviewer(rs), **{r.get("reviewer"): r for r in external_verdicts(rs)}}
         passers = {w for w, r in latest.items() if r.get("verdict") == "pass"}
         against = {w for w, r in latest.items() if r.get("verdict") in ("fail", "needs-changes")}
         if passers and against:
