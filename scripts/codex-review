@@ -11,8 +11,9 @@ the throwaway checkout, the verdict and the recording are in extreview.py. Here 
   shown, because for an API key sign-in it contains a part of the key.
 
   The user's config.toml is ignored, because it can name another model provider with its own key. It is also
-  where a user says that the sign-in is kept in the system keyring. So both calls name the store, which makes
-  the sign-in that was checked the one the review uses.
+  where a user says that the sign-in is kept in the system keyring. So that one setting is read from it and
+  passed on. The review then uses the sign-in that the user's own codex uses and never an old one in another
+  place. The credential files are never opened.
 
   Read-only. The run has Codex's read-only sandbox and the user's .rules files are ignored, because a rule can
   let a command run outside the sandbox. Codex may read the whole checkout.
@@ -21,7 +22,7 @@ Checked against codex-cli 0.180.0.
 """
 import json
 import os
-import signal
+import re
 import subprocess
 import sys
 import tempfile
@@ -52,24 +53,37 @@ def subscription_env(env):
             if not name.startswith("OPENAI_") and name not in ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")}
 
 
-def _store_option(store):
-    return ["-c", f'cli_auth_credentials_store="{store}"']
+def store_option(config):
+    """The option that keeps the user's credential store when config.toml is ignored, from the text of that file.
+    [] when it does not say one, because then codex uses the same default with and without the file. Pure."""
+    setting = re.search(r"""^\s*cli_auth_credentials_store\s*=\s*["'](\w+)["']""", config, re.M)
+    return ["-c", f'cli_auth_credentials_store="{setting[1]}"'] if setting else []
 
 
-def find_sign_in(status):
-    """(store, "") with the credential store that holds a ChatGPT sign-in, or (None, reason). `status` returns
-    what `codex login status` prints for a store. Pure given `status`."""
-    api_key = False
-    for store in ("file", "keyring"):
-        said = [line.strip() for line in status(store).splitlines()]
-        if any(line.startswith("Logged in using ChatGPT") for line in said):
-            return store, ""
-        api_key = api_key or any(line.startswith("API key configured") for line in said)
-    if api_key:
-        return None, ("codex is signed in with an API key, which bills metered API credits. Run codex login and "
-                      "sign in with ChatGPT, so the review uses the subscription.")
-    return None, ("codex login status reports no ChatGPT sign-in. Run codex login and sign in with ChatGPT, so "
-                  "the review uses the subscription.")
+def _config_text(env):
+    home = env.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    try:
+        with open(os.path.join(home, "config.toml"), encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return ""
+
+
+def sign_in_problem(code, output):
+    """Why a review may not run after this result of `codex login status`, or "" for a ChatGPT sign-in. Pure. The
+    output is not quoted, because it can contain a part of a key."""
+    said = [line.strip() for line in output.splitlines()]
+    sign_in = "Run codex login and sign in with ChatGPT, so the review uses the subscription."
+    if any(line.startswith("API key configured") for line in said):
+        return f"codex is signed in with an API key, which bills metered API credits. {sign_in}"
+    if "Not logged in" in said:
+        return f"codex is not signed in. {sign_in}"
+    if code != 0:
+        return (f"codex login status failed with exit {code}, so the sign-in could not be checked. Run codex login "
+                f"status yourself to see why, for example an error in config.toml.")
+    if not any(line.startswith("Logged in using ChatGPT") for line in said):
+        return f"codex login status does not report a ChatGPT sign-in. {sign_in}"
+    return ""
 
 
 def failure_reason(stdout, stderr):
@@ -87,23 +101,6 @@ def failure_reason(stdout, stderr):
     return (reason or stderr.strip() or "it gave no reason")[:500]
 
 
-def _run_group(cmd, env, timeout, text):
-    """Run with `text` on stdin. On a timeout everything it started is stopped too: codex from npm is a wrapper
-    and its child would go on using the subscription."""
-    proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, encoding="utf-8", errors="replace", start_new_session=True)
-    try:
-        out, err = proc.communicate(text, timeout=timeout)
-    except BaseException:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        proc.wait()
-        raise
-    return proc.returncode, out, err
-
-
 class Codex(extreview.Reviewer):
     name = "codex"
     vendor = "OpenAI"
@@ -112,27 +109,26 @@ class Codex(extreview.Reviewer):
 
     def __init__(self):
         self.env = subscription_env(os.environ)
-        self.store = None
 
     def add_arguments(self, ap):
         ap.add_argument("--model", help="the model to use (default: the one the codex CLI picks)")
-        ap.add_argument("--effort", help="the reasoning effort, for example high (default: the one of the model). "
-                                         "The setting in config.toml does not apply here")
+        ap.add_argument("--effort", default="high",
+                        help="the reasoning effort, for example medium (default high). The setting in config.toml "
+                             "does not apply here")
 
     def limits(self, args):
-        return f"model={args.model or 'default'} effort={args.effort or 'default'} "
+        return f"model={args.model or 'default'} effort={args.effort} "
 
     def check(self, program):
-        def status(store):
-            try:
-                proc = subprocess.run([program, "login", "status", *_store_option(store)], env=self.env, text=True,
-                                      capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
-            except (OSError, subprocess.TimeoutExpired):
-                return ""
-            return proc.stdout + proc.stderr  # 0.180.0 writes it to stderr
-
-        self.store, reason = find_sign_in(status)
-        return self.store is not None, reason
+        try:
+            proc = subprocess.run([program, "login", "status"], env=self.env, text=True, capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=30)
+        except OSError as exc:
+            return False, f"{program} could not be started ({exc.strerror})."
+        except subprocess.TimeoutExpired:
+            return False, "codex login status gave no answer within 30 seconds, so the sign-in could not be checked."
+        reason = sign_in_problem(proc.returncode, proc.stdout + "\n" + proc.stderr)  # 0.180.0 writes to stderr
+        return not reason, reason
 
     def build_prompt(self, spec, diff, usage):
         return extreview.build_prompt(spec, diff, usage, diff_only=False)
@@ -143,17 +139,18 @@ class Codex(extreview.Reviewer):
             with open(schema, "w", encoding="utf-8") as fh:
                 json.dump(ANSWER, fh)
             cmd = [program, "exec", "--cd", checkout, "--sandbox", "read-only", "--ephemeral",
-                   "--ignore-user-config", "--ignore-rules", *_store_option(self.store),
-                   "--web-search", "disabled", "--json", "--output-schema", schema, "-o", answer]
-            for flag, value in (("--model", args.model), ("--effort", args.effort)):
-                if value:
-                    cmd += [flag, value]
+                   "--ignore-user-config", "--ignore-rules", *store_option(_config_text(self.env)),
+                   "--web-search", "disabled", "--effort", args.effort, "--json", "--output-schema", schema,
+                   "-o", answer]
+            if args.model:
+                cmd += ["--model", args.model]
             try:
-                code, out, err = _run_group([*cmd, "-"], self.env, args.timeout, prompt)
+                done = extreview.run_reviewer([*cmd, "-"], args.timeout, text=prompt, env=self.env)
             except subprocess.TimeoutExpired:
                 return "inconclusive", f"codex timed out after {args.timeout}s", ""
-            if code != 0:
-                return "inconclusive", f"codex exited {code}: {failure_reason(out, err)}", ""
+            if done.returncode != 0:
+                reason = failure_reason(done.stdout, done.stderr)
+                return "inconclusive", f"codex exited {done.returncode}: {reason}", ""
             try:
                 with open(answer, encoding="utf-8", errors="replace") as fh:
                     text = fh.read()

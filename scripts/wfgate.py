@@ -68,6 +68,9 @@ _CODE_TXT = ("requirements*.txt", "cmakelists.txt")
 EXTERNAL_REVIEW = os.path.join(os.path.dirname(os.path.realpath(__file__)), "external-review")
 
 
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
 def is_documentation(path):
     """Whether the file at `path` is documentation for the size rule. Pure."""
     name = path.rsplit("/", 1)[-1].lower()
@@ -75,18 +78,24 @@ def is_documentation(path):
 
 
 def added_line_count(diff_text):
-    """Number of added lines outside documentation in a git diff (lines starting with a single '+', not the
-    '+++' header). Lines before any file header count. Pure."""
-    n = 0
-    in_header, documentation = True, False
-    for line in (diff_text or "").splitlines():
-        if line.startswith("diff --git "):
-            in_header, documentation = True, False
-        elif line.startswith("@@"):
-            in_header = False
-        elif in_header and line.startswith("+++ "):
-            # git quotes a name with special characters and ends one that has a space with a tab
-            documentation = is_documentation(line[4:].strip().strip('"'))
+    """Number of added lines outside documentation in a unified diff, from git or from diff -u. Pure. The line
+    counts of each @@ header say where its hunk ends, so an added '++counter;' is code and only a '+++' line
+    outside a hunk names a file. Added lines without any header count as code."""
+    n = old = new = 0  # old and new are what the current hunk still has
+    documentation = False
+    for line in (diff_text or "").split("\n"):
+        hunk = _HUNK.match(line)
+        if hunk:
+            old, new = (int(count or 1) for count in hunk.groups())
+        elif line.startswith("diff --git "):
+            old = new = 0
+        elif old > 0 or new > 0:
+            old -= line[:1] in ("-", " ")
+            new -= line[:1] in ("+", " ")
+            n += line[:1] == "+" and not documentation
+        elif line.startswith("+++ "):
+            # git quotes a name with special characters. After a tab comes a date or nothing.
+            documentation = is_documentation(line[4:].split("\t")[0].strip().strip('"'))
         elif line.startswith("+") and not line.startswith("+++") and not documentation:
             n += 1
     return n
@@ -290,6 +299,15 @@ def _latest_by_reviewer(reviews):
     return latest
 
 
+def external_verdicts(reviews):
+    """What each external reviewer stands for, as a list of Reviews. Pure. That is the latest verdict, where an
+    inconclusive run does not replace an earlier one, because it says nothing about the change. It counts only for
+    a reviewer that never gave a verdict."""
+    external = [r for r in reviews or [] if is_external_reviewer(r.get("reviewer"))]
+    given = [r for r in external if r.get("verdict") != "inconclusive"]
+    return list({**_latest_by_reviewer(external), **_latest_by_reviewer(given)}.values())
+
+
 def cross_model_passes(task, latest):
     """The passing reviews that satisfy the cross-model guarantee, taken from each reviewer's LATEST
     verdict (the `latest` map from _latest_by_reviewer). A review counts only when it is verdict=pass,
@@ -406,8 +424,8 @@ def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_e
     # External second opinion (Codex or Grok). On a bigger task a current external
     # review must exist at all, so the step cannot be silently skipped; an inconclusive result satisfies
     # that, since the attempt was made and recorded. An external dissent (fail or needs-changes) does not
-    # hard block, but it is never ignored: DONE refuses until it is addressed or waived.
-    ext_latest = [r for r in latest.values() if is_external_reviewer(r.get("reviewer"))]
+    # hard block, but it is never ignored: DONE refuses until a later pass of that reviewer or a waiver.
+    ext_latest = external_verdicts(reviews)
     if bigger_task and not ext_latest:
         reasons.append("this is a bigger task (more added lines outside documentation than the threshold, or "
                        "flagged high-risk), so a current external review is required before DONE. Run "
@@ -418,7 +436,7 @@ def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_e
         reasons.append(f"external reviewer '{worst.get('reviewer')}' last returned {worst.get('verdict')}; "
                        f"a second opinion dissent does not hard block but is not ignored either, so DONE "
                        f"refuses until it is addressed or waived with wf done --allow-external-dissent "
-                       f"--reason")
+                       f"--reason. An inconclusive run after it does not clear it")
 
     # The cross-model pass is Claude-family only: an external review never satisfies it.
     claude_pass = [r for r in latest.values()

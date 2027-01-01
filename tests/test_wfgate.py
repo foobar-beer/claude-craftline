@@ -636,9 +636,17 @@ class TestBiggerTask(unittest.TestCase):
             diff = f"diff --git a/x b/x\n--- /dev/null\n+++ {written}\n@@ -0,0 +1 @@\n+text\n"
             self.assertEqual(wfgate.added_line_count(diff), 0, written)
 
-    def test_an_added_line_that_looks_like_a_header_does_not_end_the_code(self):
-        diff = self._file("a.py", 2) + "+++ b/fake.md\n+still code\n"
+    def test_a_line_in_a_hunk_that_looks_like_a_header_is_a_changed_line(self):
+        diff = ("diff --git a/a.cpp b/a.cpp\n--- a/a.cpp\n+++ b/a.cpp\n@@ -1,3 +1,5 @@ int main()\n"
+                " {\n--- counter;\n+++counter;\n+++ b/fake.md\n+still code\n }\n\\ No newline at end of file\n")
         self.assertEqual(wfgate.added_line_count(diff), 3)
+
+    def test_a_unified_diff_without_git_lines(self):
+        def part(name, added):
+            return (f"--- {name}\t2027-01-01 10:00:00\n+++ {name}\t2027-01-02 10:00:00\n@@ -0,0 +1,{added} @@\n"
+                    + "+x\n" * added)
+        self.assertEqual(wfgate.added_line_count(part("README.md", 1) + part("a.py", 151)), 151)
+        self.assertEqual(wfgate.added_line_count(part("a.py", 1) + part("README.md", 151)), 1)
 
     def test_high_risk_is_always_bigger(self):
         self.assertTrue(wfgate.is_bigger_task("", high_risk=True, threshold=1000))
@@ -717,6 +725,25 @@ class TestExternalReviewerGate(unittest.TestCase):
                {"verdict": "inconclusive", "reviewer": "grok", "implementerModel": "opus"}]
         r = wfgate.done_blockers(self._task(), crit, ev, rev, bigger_task=True)
         self.assertEqual(r, [])
+
+    def test_an_inconclusive_run_clears_no_earlier_dissent(self):
+        crit, ev = [{"id": "ac1", "kind": "test"}], [{"criterionId": "ac1"}]
+
+        def reasons(*verdicts, waived=False):
+            rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+            rev += [{"verdict": v, "reviewer": who, "at": f"2027-01-01T10:0{i}:00"}
+                    for i, (who, v) in enumerate(verdicts)]
+            return wfgate.done_blockers(self._task(), crit, ev, rev, bigger_task=True, allow_external_dissent=waived)
+
+        for dissent in ("fail", "needs-changes"):
+            held = [("codex", dissent), ("codex", "inconclusive")]
+            [reason] = reasons(*held)
+            self.assertIn(f"external reviewer 'codex' last returned {dissent}", reason)
+            self.assertEqual(reasons(*held, waived=True), [])
+            self.assertEqual(reasons(*held, ("codex", "pass")), [])
+            self.assertEqual(len(reasons(*held, ("grok", "pass"))), 1)
+        self.assertEqual(reasons(("codex", "inconclusive")), [])
+        self.assertEqual(reasons(("codex", "pass"), ("codex", "inconclusive")), [])
 
     def test_bigger_task_happy_path_with_external_pass(self):
         # Claude cross-model pass plus a clean external pass on a bigger task: no blockers.

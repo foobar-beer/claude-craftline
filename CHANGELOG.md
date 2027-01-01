@@ -2,8 +2,11 @@
 
 ## 0.4.0
 
-- Codex is the default outside reviewer. The new command `scripts/external-review` runs it on your ChatGPT subscription and sends the diff to OpenAI. An API key in the environment is not passed on.
-- If you use Grok, set `CRAFTLINE_EXTERNAL_REVIEWER=grok` or pass `--reviewer grok`. The diff then goes to xAI. A reviewer that is missing or signed out is reported and never replaced by the other one. `scripts/grok-review` works as before.
+- Codex is the default outside reviewer. The new command `scripts/external-review` runs it on your ChatGPT subscription and sends the diff to OpenAI. An API key in the environment is not passed on. The reasoning effort is `high` and `--effort` changes it.
+- If you use Grok, set `CRAFTLINE_EXTERNAL_REVIEWER=grok` or pass `--reviewer grok`. The diff then goes to xAI. A reviewer that is missing or signed out is reported and never replaced by the other one. The flags of `scripts/grok-review` and its prompt are the same as before.
+- Stopping a review stops Codex or Grok too, removes the throwaway checkout and records nothing.
+- An inconclusive outside review no longer clears an earlier `fail` or `needs-changes` of the same reviewer. The gate holds until that reviewer passes the change or you waive it.
+- A verdict of Grok counts also when the text before it contains braces. It was recorded as inconclusive.
 - Added lines in documentation no longer count towards the 150 that require an outside review. Documentation is every `.md`, `.rst`, `.txt` and `.adoc` file except `requirements*.txt` and `CMakeLists.txt`. That includes the Markdown of commands and skills. `--high-risk` still requires the review.
 
 ## 0.3.2

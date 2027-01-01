@@ -133,10 +133,10 @@ class Grok(extreview.Reviewer):
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as pf:
             pf.write(prompt)
         try:
-            run = extreview.run([program, "--prompt-file", pf.name, "--output-format", "plain",
-                                 "--max-turns", str(args.max_turns), "--permission-mode", "dontAsk",
-                                 "--disable-web-search", "--no-subagents", "--no-memory"],
-                                cwd=checkout, timeout=args.timeout)
+            run = extreview.run_reviewer([program, "--prompt-file", pf.name, "--output-format", "plain",
+                                          "--max-turns", str(args.max_turns), "--permission-mode", "dontAsk",
+                                          "--disable-web-search", "--no-subagents", "--no-memory"],
+                                         cwd=checkout, timeout=args.timeout)
         except subprocess.TimeoutExpired:
             print(f"grok-review: grok timed out after {args.timeout}s; recording inconclusive.", file=sys.stderr)
             return "inconclusive", "grok timed out", ""

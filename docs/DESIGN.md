@@ -143,17 +143,29 @@ git worktree, parses the verdict from the reply (pass, fail, needs-changes or in
 Review. A refusal, a timeout, a crash or an unparseable reply is recorded as inconclusive, never a silent pass
 and never a phantom fail. Inconclusive is a recorded attempt and nothing more. It satisfies the "an external
 review exists" requirement, but it is not a pass, not a dissent and not a guaranteed second opinion, so a change
-behind an inconclusive external review still rests on the in-family cross-model pass alone. The usage text goes
-in with `--usage-file`, ahead of the spec. It holds the external findings to the same rule.
+behind an inconclusive external review still rests on the in-family cross-model pass alone. An inconclusive run
+says nothing about the change, so it does not replace an earlier verdict of the same reviewer. A fail or
+needs-changes before it holds the gate until a later pass of that reviewer or a waiver. The usage text goes in
+with `--usage-file`, ahead of the spec. It holds the external findings to the same rule.
 
 A review runs on the owner's subscription and never on metered API credits. `grok-review` refuses while
 `XAI_API_KEY` is set or no session is signed in. `codex-review` removes `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`
 and every variable that starts with `OPENAI_` from the environment of Codex, because `codex exec` uses a key, a
 token or a workload identity from there before the stored sign-in. Then it refuses unless `codex login status`
-reports a ChatGPT sign-in. It ignores the user's `config.toml`, which can name a provider with its own key. A
-configuration that an administrator put in `/etc/codex` stays in force.
+reports a ChatGPT sign-in. It ignores the user's `config.toml`, which can name a provider with its own key. The
+one setting it keeps is `cli_auth_credentials_store`, so the review uses the sign-in of the user's own `codex`
+and never an old one in another place. A configuration that an administrator put in `/etc/codex` stays in force.
 
-Codex runs in its read-only sandbox, may read the files around the diff and answers in a fixed JSON form.
+A review that is stopped with SIGTERM, SIGHUP or Ctrl-C ends the reviewer with everything it started, removes
+the checkout and records nothing. The end of the shell that waits for it counts as a stop too, because a stop
+can reach only that shell. A review put in the background with `&` or `nohup` goes on. SIGKILL cannot be caught.
+Sent to the process group it ends the reviewer and leaves the checkout registered, which `git worktree prune`
+clears once the folder is gone. Sent only to the review process it leaves the reviewer running until it is
+finished.
+
+Codex runs in its read-only sandbox, may read the files around the diff and answers in a fixed JSON form. Its
+reasoning effort is `high` unless `--effort` says otherwise. In a trial with the default of the model it hardly
+reasoned and missed a known bug.
 
 Grok has a low cap on its turns. Its prompt therefore tells it to answer from the diff and the spec instead of
 exploring the checkout, so that it finishes inside the time cap on a normal task diff.

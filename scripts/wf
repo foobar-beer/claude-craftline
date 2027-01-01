@@ -609,10 +609,8 @@ def cmd_done(args):
     high_risk = str(task.get("highRisk", "")).strip().lower() in ("true", "1", "yes")
     bigger = wfgate.is_bigger_task(diff_text, high_risk, args.bigger_threshold)
     allow_ext = getattr(args, "allow_external_dissent", False)
-    latest_reviews = wfgate._latest_by_reviewer(reviews)
-    ext_dissent = [r for r in latest_reviews.values()
-                   if wfgate.is_external_reviewer(r.get("reviewer"))
-                   and r.get("verdict") in ("fail", "needs-changes")]
+    ext_latest = wfgate.external_verdicts(reviews)
+    ext_dissent = [r for r in ext_latest if r.get("verdict") in ("fail", "needs-changes")]
     ext_waived = bool(ext_dissent) and allow_ext
 
     # The diff floor is a heuristic, not a correctness gate. --allow-markers waives it for this task, but
@@ -699,7 +697,6 @@ def cmd_done(args):
     if not ok:
         return _die(msg)
     scan_note = f"diff markers waived ({len(diff_findings)})" if waived else "diff clean"
-    ext_latest = [r for r in latest_reviews.values() if wfgate.is_external_reviewer(r.get("reviewer"))]
     ext_note = ""
     if ext_latest:
         verdicts = ", ".join(f"{r.get('reviewer')}={r.get('verdict')}" for r in ext_latest)
@@ -1238,7 +1235,8 @@ def build_parser():
     r.add_argument("--verdict", required=True, choices=["pass", "fail", "needs-changes", "inconclusive"],
                    help="inconclusive records an external reviewer that refused or returned an "
                         "unparseable reply: it is not a pass and not a dissent, but it is a recorded "
-                        "attempt that satisfies a bigger task's external-review requirement")
+                        "attempt that satisfies a bigger task's external-review requirement. It does not clear an "
+                        "earlier dissent of the same reviewer")
     r.add_argument("--implementer",
                    help="fallback only: the model that implemented the work. The gate prefers the task's "
                         "own implementerModel (set by the implementer at wf start --model); pass this only "

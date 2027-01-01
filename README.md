@@ -157,13 +157,18 @@ If the chosen reviewer is not installed or not signed in, the command says so an
 to the other one by itself.
 
 A review uses your subscription and never an API key. For Codex run `codex login` once and sign in with ChatGPT.
-An `OPENAI_API_KEY` in your environment is not passed on. Your `config.toml` is not read either, so choose a
-model or more thinking with `--model` and `--effort`, for example `--effort high`. Your own `~/.codex/AGENTS.md`
-still applies. When your plan's limit is used up, ChatGPT can go on with credits you bought for that account.
-Without them the review ends as inconclusive.
+An `OPENAI_API_KEY` in your environment is not passed on. The review uses the sign-in that your own `codex`
+uses. Nothing else from your `config.toml` applies, so choose a model with `--model`. The reasoning effort is
+`high` and `--effort` changes it. Your own `~/.codex/AGENTS.md` still applies. When your plan's limit is used
+up, ChatGPT can go on with credits you bought for that account. Without them the review ends as inconclusive.
 
-The review runs in a throwaway checkout and records `pass`, `fail`, `needs-changes` or `inconclusive`. The last one
-means that no verdict came back, for example after a timeout. It satisfies the gate but it is not a pass.
+The review runs in a throwaway checkout and records `pass`, `fail`, `needs-changes` or `inconclusive`. The last
+one means that no verdict came back, for example after a timeout. It satisfies the gate but it is not a pass. It
+does not clear an earlier `fail` or `needs-changes` of the same reviewer. That one holds the gate until the
+reviewer passes the change or you waive it with `wf done --allow-external-dissent --reason`.
+
+You can stop a review with Ctrl-C or by ending its task. Codex or Grok stops with it, the checkout is removed
+and nothing is recorded. Only `kill -9` prevents the cleanup.
 
 A task is bigger when its diff adds more than 150 lines outside documentation. Files ending in `.md`, `.rst`, `.txt`
 or `.adoc` count as documentation, except `requirements*.txt` and `CMakeLists.txt`. That includes the Markdown of

@@ -35,6 +35,7 @@ class TestDoneMergeCheckEnforcement(unittest.TestCase):
         self.transitions = []
         self.evidence = []
         self.latest_mc = None
+        self.external = []
         self._patch(wf.graph, "ask", self._ask)
 
     def _patch(self, where, name, fn):
@@ -54,7 +55,7 @@ class TestDoneMergeCheckEnforcement(unittest.TestCase):
             ("HAS_CRITERION", [{"id": "c1", "text": "the thing", "kind": "artifact"}]),
             ("-[:HAS_EVIDENCE]->(c:Evidence)", [{"id": "e1", "criterionId": "c1", "kind": "test"}]),
             ("(r:Review)", [{"id": "r1", "verdict": "pass", "reviewer": "claude-sonnet-5-5",
-                             "implementerModel": "", "at": "2026-12-15T10:00:00"}]),
+                             "implementerModel": "", "at": "2026-12-15T10:00:00"}, *self.external]),
             ("HAS_MERGE_CHECK", [self.latest_mc] if self.latest_mc else []),
             ("MERGE (n:Evidence", [{"id": "ev"}])])
 
@@ -129,6 +130,20 @@ class TestDoneMergeCheckEnforcement(unittest.TestCase):
         self.assertEqual(self.transitions, [("t1", "DONE")])
         waivers = [p for p in self.evidence if "merge-check WAIVED" in p["ref"]]
         self.assertEqual(len(waivers), 1)
+
+    def test_a_dissent_before_an_inconclusive_run_holds_until_it_is_waived_on_the_record(self):
+        self.external = [{"id": f"x{i}", "verdict": v, "reviewer": "codex", "at": f"2026-12-15T1{i}:00:00"}
+                         for i, v in enumerate(("needs-changes", "inconclusive"))]
+        args = self._args("", latest_mc=None, current_base=None)
+        code, text = self._run(args)
+        self.assertEqual((code, self.transitions), (1, []))
+        self.assertIn("external reviewer 'codex' last returned needs-changes", text)
+        args.allow_external_dissent, args.reason = True, "the finding does not happen here"
+        code, text = self._run(args)
+        self.assertEqual(code, 0, text)
+        self.assertEqual([e["ref"] for e in self.evidence if "WAIVED" in e["ref"]],
+                         ["external review dissent WAIVED (codex=needs-changes); reason: the finding does not "
+                          "happen here"])
 
     def test_a_rejected_evidence_write_leaves_the_task_open(self):
         args = self._args("", latest_mc=None, current_base=None)

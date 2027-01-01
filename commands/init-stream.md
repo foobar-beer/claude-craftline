@@ -98,7 +98,8 @@ For each task, in order:
    ```
    The diff, the spec and the usage text go to OpenAI, or to xAI when the owner chose Grok. Add `--private`
    for a private repository. The command records an external Review. Its findings get the same check. An
-   external dissent holds the gate until it is addressed or waived with a reason.
+   external dissent holds the gate until a later pass of that reviewer or a waiver with a reason. An
+   inconclusive run does not clear it. A review that is stopped records nothing.
 
    Codex is the default reviewer. The owner chooses Grok with `CRAFTLINE_EXTERNAL_REVIEWER=grok` or
    `--reviewer grok`. When the chosen one is missing or signed out the command says so and sends nothing.

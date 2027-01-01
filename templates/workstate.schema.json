@@ -85,7 +85,7 @@
         "product": { "type": "string" },
         "taskId": { "type": "string" },
         "reviewer": { "type": "string", "description": "The reviewing model id, or 'codex' or 'grok' for the external reviewer." },
-        "verdict": { "type": "string", "enum": ["pass", "fail", "needs-changes", "inconclusive"], "description": "inconclusive is for an external reviewer that refused or returned an unparseable reply: a recorded attempt, neither a pass nor a dissent." },
+        "verdict": { "type": "string", "enum": ["pass", "fail", "needs-changes", "inconclusive"], "description": "inconclusive is for an external reviewer that refused or returned an unparseable reply: a recorded attempt, neither a pass nor a dissent. It does not clear an earlier dissent of the same reviewer." },
         "criterionId": { "type": "string", "description": "The review-kind AcceptanceCriterion this review satisfies, if mapped (wf review --criterion). A passing cross-model review mapped here satisfies that criterion with no separate manual evidence; with a single review-kind criterion the mapping is automatic." },
         "findings": { "type": "string" },
         "implementerModel": { "type": "string", "description": "The model that produced the work, so the gate can require a different reviewer." },

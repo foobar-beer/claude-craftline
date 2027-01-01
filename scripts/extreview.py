@@ -7,6 +7,12 @@ reviewer cannot run here and nothing was sent. It returns 1 when something else 
 Inconclusive, never a guess. A refusal, a timeout, a crash or a reply without a known verdict is recorded as
 'inconclusive', never as a pass and never as a fail. It is a recorded attempt. It satisfies the gate's "an
 external review exists" requirement and nothing more, so the change still rests on the cross-model pass alone.
+It does not clear an earlier dissent of the same reviewer.
+
+A review can be stopped. SIGTERM, SIGHUP and Ctrl-C end the reviewer with everything it started, remove the
+checkout and record nothing. So does the end of the shell that waits for the review. SIGKILL cannot be caught. Sent
+to the whole group it ends the reviewer too and the checkout stays behind. Sent only to this process it leaves the
+reviewer running until it is finished.
 
 Privacy is the operator's informed call. A review sends the diff, the spec and the usage text to the vendor. For
 a private repo a one-line reminder is printed. It does not block.
@@ -16,9 +22,11 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 WF = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wf")  # the wf CLI of this plugin
 
@@ -124,38 +132,118 @@ def build_prompt(spec, diff, usage="", diff_only=True):
     )
 
 
-def _json_block(text):
-    """The slice from the first '{' to the last '}', or '' if there is no plausible object. Lets us pull a
-    JSON object out of a reply that wraps it in prose."""
-    i = (text or "").find("{")
-    j = (text or "").rfind("}")
-    return text[i:j + 1] if i != -1 and j > i else ""
+def _verdict_objects(text):
+    """Every JSON object in the text that has a verdict, in order, each as (object, its text). Pure. An object
+    inside another one is part of it and does not count on its own."""
+    found, at, decoder = [], text.find("{"), json.JSONDecoder()
+    while at != -1:
+        try:
+            obj, end = decoder.raw_decode(text, at)
+        except ValueError:
+            end = at + 1
+        else:
+            if "verdict" in obj:
+                found.append((obj, text[at:end]))
+        at = text.find("{", end)
+    return found
 
 
 def parse_verdict(text):
-    """(verdict, summary, findings) from the reply. A reply we cannot parse into a known verdict is
-    'inconclusive', never a guessed pass or fail. Pure. findings is a JSON string or the raw reply."""
+    """(verdict, summary, findings) from the reply. The last JSON object with a known verdict counts, whatever
+    stands before it. A reply without one is 'inconclusive', never a guessed pass or fail. Pure. findings is a
+    JSON string or the raw reply."""
     text = text or ""
-    for chunk in (text.strip(), _json_block(text)):
-        if not chunk:
-            continue
-        try:
-            obj = json.loads(chunk)
-        except Exception:
-            continue
-        if isinstance(obj, dict) and "verdict" in obj:
-            v = str(obj.get("verdict", "")).strip().lower()
-            summary = str(obj.get("summary", "")).strip()
+    objects = _verdict_objects(text)
+    for obj, _ in reversed(objects):
+        v = str(obj["verdict"]).strip().lower()
+        if v in VALID_VERDICTS:
             findings = json.dumps(obj.get("findings", [])) if obj.get("findings") is not None else ""
-            if v in VALID_VERDICTS:
-                return v, summary, findings
-            return "inconclusive", summary, chunk
+            return v, str(obj.get("summary", "")).strip(), findings
+    if objects:
+        obj, written = objects[-1]
+        return "inconclusive", str(obj.get("summary", "")).strip(), written
     return "inconclusive", "", text.strip()[:2000]
 
 
 def run(cmd, cwd=None, timeout=None):
     return subprocess.run(cmd, cwd=cwd, timeout=timeout, capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
+
+
+class Stopped(Exception):
+    """Somebody stopped the review. The argument is the signal number."""
+
+
+class _Stop:
+    """Whether the review was asked to stop. The handlers only take a note, so a git command in progress finishes
+    and the cleanup is never cut short. Signals that are ignored here stay ignored, as nohup wants it."""
+
+    def __init__(self):
+        self.signal = None
+        self.parent = None
+
+    def watch(self):
+        stops = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+        ignored = [s for s in stops if signal.getsignal(s) == signal.SIG_IGN]
+        for s in stops:
+            if s not in ignored:
+                signal.signal(s, lambda number, frame: setattr(self, "signal", number))
+        # A stop can reach only the shell that waits for the review, which shows as a new parent. A review put in
+        # the background with & or nohup is meant to outlive its shell. The shell ignores a signal for those.
+        self.parent = None if ignored else os.getppid()
+
+    def check(self):
+        if self.signal is None and self.parent not in (None, os.getppid()):
+            self.signal = signal.SIGHUP
+        if self.signal is not None:
+            raise Stopped(self.signal)
+
+
+_stop = _Stop()
+
+
+def _end(proc):
+    """End a process with everything it started, also what has a process group of its own."""
+    pids = [proc.pid]
+    try:
+        rows = [line.split() for line in run(["ps", "-A", "-o", "pid=,ppid="]).stdout.splitlines()]
+        for pid in pids:  # grows while it is read
+            pids += [int(child) for child, parent in rows if int(parent) == pid]
+    except OSError:
+        pass  # without ps only the process itself is ended
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    proc.wait()
+
+
+def run_reviewer(cmd, timeout, text=None, cwd=None, env=None):
+    """Run the CLI of a reviewer with `text` on stdin. Raises subprocess.TimeoutExpired after `timeout` seconds
+    and Stopped when the review is stopped. Nothing it started is left running then, because that would go on
+    using the subscription."""
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=None if text is None else subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                            errors="replace")
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                out, err = proc.communicate(text, timeout=max(0, min(0.5, deadline - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:
+                text = None  # the first call keeps what it has not written yet
+                _stop.check()
+                if time.monotonic() >= deadline:
+                    raise
+    except BaseException:
+        _end(proc)
+        raise
+    if proc.returncode != 0:
+        time.sleep(0.5)  # a stop can reach the reviewer a moment before it reaches this process
+    _stop.check()
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 class Reviewer(abc.ABC):
@@ -228,6 +316,15 @@ def main(reviewer, argv=None):
     def say(text):
         print(f"{me}: {text}", file=sys.stderr)
 
+    _stop.watch()
+    try:
+        return _review(reviewer, args, me, say)
+    except Stopped as stopped:
+        say("stopped before there was a verdict. Nothing is left running and nothing was recorded.")
+        return 128 + stopped.args[0]
+
+
+def _review(reviewer, args, me, say):
     repo = os.path.abspath(args.repo)
     program = args.program or shutil.which(reviewer.name)
     wf = args.wf or WF
@@ -239,6 +336,7 @@ def main(reviewer, argv=None):
                 f"it).")
             return 2
         ok, reason = reviewer.check(program)
+        _stop.check()
         if not ok:
             say(f"refusing to run. {reason}")
             return 2
@@ -276,10 +374,11 @@ def main(reviewer, argv=None):
     added = False
     try:
         add = run(["git", "-C", repo, "worktree", "add", "--detach", checkout, args.head])
+        added = add.returncode == 0
+        _stop.check()
         if add.returncode != 0:
             say(f"could not create the review worktree: {add.stderr.strip()}")
             return 1
-        added = True
         verdict, summary, findings = reviewer.ask(program, prompt, checkout, args)
     finally:
         if added:
@@ -305,7 +404,8 @@ def main(reviewer, argv=None):
         print("  inconclusive means a recorded attempt, not a verdict. The outside reviewer did not return "
               "a usable judgement this time. It satisfies the gate's requirement that an external review "
               "exists, nothing more. It is not a pass, not a dissent and not a guaranteed second opinion, "
-              "so do not read the external gate as a certain verdict. Re-run for a real opinion.")
+              "so do not read the external gate as a certain verdict. An earlier dissent of this reviewer "
+              "stays in force. Re-run for a real opinion.")
         more = reviewer.about_inconclusive(diff)
         if more:
             print(f"  {more}")
