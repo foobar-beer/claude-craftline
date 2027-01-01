@@ -100,7 +100,7 @@ def _write(label, node_id, props, under=(), to=()):
 def _task_query(task_id):
     return ("MATCH (t:Task {product:$product, id:$id}) "
             "RETURN t.id AS id, t.state AS state, t.title AS title, t.streamId AS streamId, "
-            "coalesce(t.ytIssue,'NULL') AS ytIssue, coalesce(toString(t.highRisk),'') AS highRisk, "
+            "coalesce(t.ytIssue,'') AS ytIssue, coalesce(toString(t.highRisk),'') AS highRisk, "
             "coalesce(t.implementerModel,'') AS implementerModel", {"id": task_id})
 
 

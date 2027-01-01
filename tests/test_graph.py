@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -109,6 +110,54 @@ class TestFindNeoize(GraphCase):
                     with open(place, "w", encoding="utf-8") as fh:
                         fh.write(content)
                 self.assertIsNone(graph.find_neoize())
+
+
+class TestWaitForNeoize(GraphCase):
+    def setUp(self):
+        super().setUp()
+        self.place = os.path.join(self.neoize.home, "run", "location.json")
+        with open(self.place, encoding="utf-8") as fh:
+            self.good = json.load(fh)
+
+    def publish(self, **place):
+        with open(self.place, "w", encoding="utf-8") as fh:
+            json.dump({**self.good, **place}, fh)
+
+    def waits(self, limit=5):
+        """How often it looked again before it went on. neoize publishes during the third pause."""
+        pauses = []
+
+        def sleep(_):
+            pauses.append(1)
+            if len(pauses) == 3:
+                self.publish()
+        with mock.patch.object(graph.time, "sleep", sleep):
+            graph.wait_for_neoize(limit)
+        return len(pauses)
+
+    def test_no_pause_when_the_place_is_known(self):
+        # Also when the graph is off, because nothing is asked here.
+        self.assertEqual(self.waits(), 0)
+        self.publish(version="0.19.0")
+        self.assertEqual(self.waits(), 0)
+        self.assertEqual(self.neoize.calls(), [])
+
+    def test_it_goes_on_once_neoize_has_published(self):
+        os.remove(self.place)
+        self.assertEqual(self.waits(), 3)
+        self.assertEqual(graph.find_neoize(), self.neoize.command)
+
+    def test_a_removed_or_too_old_neoize_is_not_taken(self):
+        for old in ({"command": os.path.join(self.tmp, "removed", "neoize")}, {"version": "0.17.9"}):
+            with self.subTest(old=old):
+                self.publish(**old)
+                self.assertEqual(self.waits(), 3)
+
+    def test_it_gives_up_at_the_limit(self):
+        os.remove(self.place)
+        begun = time.monotonic()
+        graph.wait_for_neoize(0.2)
+        self.assertLess(time.monotonic() - begun, 2)
 
 
 class TestWhatTheUserReads(GraphCase):

@@ -3,10 +3,12 @@
 or neoize on PATH. A fake neoize command answers. Run with: python3 tests/test_task_hooks.py"""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -52,6 +54,23 @@ class TestSessionContext(HookCase):
             "Resume a task's full context (criteria, evidence, reviews) with: wf pack <id>"])
         [call] = self.neoize.calls()
         self.assertEqual(call["request"]["server"], "global")
+
+    def test_the_first_session_has_the_list_although_neoize_publishes_later(self):
+        # The hooks of two plugins start together. An older neoize on PATH must not be taken instead.
+        self.neoize.plan([(OPEN, [{"state": "TODO", "id": "t1", "yt": "", "title": "First"}]),
+                          ("RETURN count(*) AS n", [{"n": 0}])])
+        old = os.path.join(self.tmp, "old")
+        os.makedirs(old)
+        with open(os.path.join(old, "neoize"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nexit 2\n")
+        os.chmod(os.path.join(old, "neoize"), 0o755)
+        place = os.path.join(self.neoize.home, "run", "location.json")
+        os.rename(place, place + ".later")
+        publish = threading.Timer(1, os.rename, (place + ".later", place))
+        publish.start()
+        self.addCleanup(publish.join)
+        proc = self.hook("session-context.py", env=self.neoize.env(PATH=old + ":/usr/bin:/bin"))
+        self.assertIn("TODO         t1  First", proc.stdout)
 
     def test_an_empty_board_says_nothing(self):
         self.neoize.plan([("RETURN count(*) AS n", [{"n": 0}])])
@@ -132,7 +151,8 @@ class TestHookLimits(unittest.TestCase):
                 source = fh.read()
             if name in TASK_HOOKS:
                 timeout = int(source.split('server="global", timeout=')[1].split(")")[0])
-                self.assertLess(timeout * 1.25 + 1, limit, name)
+                wait = re.search(r"wait_for_neoize\((\d+)\)", source)
+                self.assertLess(timeout * 1.25 + (int(wait[1]) if wait else 0) + 1, limit, name)
         self.assertLessEqual(set(TASK_HOOKS), set(limits))
 
 

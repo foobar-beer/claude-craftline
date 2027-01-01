@@ -11,8 +11,10 @@ in the caller's directory with the caller's environment.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
+import time
 
 INTERFACE = 1
 SINCE = "0.18.0"  # the first neoize with the interface. plugin.json asks for the same version.
@@ -37,17 +39,34 @@ class QueryFailed(Exception):
         self.may_have_run = may_have_run
 
 
-def find_neoize():
-    """The neoize command, or None. Only the Bash tool has it on PATH, so neoize publishes its place."""
+def _published():
+    """(command, version) of the neoize that published its place and is still there, or (None, "")."""
     home = os.environ.get("NEOIZE_HOME") or os.path.expanduser("~/.neoize")
     try:
         with open(os.path.join(home, "run", "location.json"), encoding="utf-8") as fh:
-            command = json.load(fh)["command"]
-        if os.path.isfile(command):
-            return command
+            place = json.load(fh)
+        if os.path.isfile(place["command"]):
+            return place["command"], str(place.get("version"))
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return shutil.which("neoize")
+    return None, ""
+
+
+def find_neoize():
+    """The neoize command, or None. Only the Bash tool has it on PATH, so neoize publishes its place."""
+    return _published()[0] or shutil.which("neoize")
+
+
+def wait_for_neoize(limit):
+    """Wait until neoize has published its place, at most limit seconds. neoize does it when a session starts,
+    at the same time as the hooks of this plugin run. In the first session after an install its place is not
+    there yet. After an update it can still name a version that is too old or already removed. In every other
+    session this returns at once, also when the graph is off."""
+    def order(version):
+        return [int(n) for n in re.findall(r"\d+", version)[:3]]
+    end = time.monotonic() + limit
+    while order(_published()[1]) < order(SINCE) and time.monotonic() < end:
+        time.sleep(0.05)
 
 
 def _environment():

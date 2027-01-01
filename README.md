@@ -63,9 +63,6 @@ claude plugin update craftline@craftline
 Do not skip the first command. Without it an update can answer that you already have the latest version.
 Restart Claude Code after the last one. Your tasks stay in the graph.
 
-The first session after the update can start without the list of open tasks, because neoize has not told
-craftline yet where it is. `wf open` shows them and the next session has the list again.
-
 A new craftline does not load with neoize 0.17. An old craftline has no `wf` of its own and with neoize 0.18
 the open tasks no longer show at session start.
 

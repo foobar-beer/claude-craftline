@@ -4,6 +4,8 @@
 
 - `/craftline:init-stream` includes `wf migrate` and the merge check that `wf done` asks for.
 - The README explains the merge check, who approves a deferral, backup and restore.
+- The first session after an install or an update starts with the list of open tasks too.
+- `wf pack` leaves the YouTrack line out when the task has no issue.
 
 ## 0.3.0
 

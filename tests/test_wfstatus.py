@@ -10,9 +10,11 @@ printed board.
 import contextlib
 import io
 import os
+import re
 import sys
 import unittest
 from importlib.machinery import SourceFileLoader
+from unittest import mock
 
 _SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 sys.path.insert(0, _SCRIPTS)
@@ -109,6 +111,20 @@ class TestPackDashboard(unittest.TestCase):
             text = _capture(wf.cmd_pack, _args(task="t1"))
         self.assertIn("[WAIT]", text)
         self.assertIn("awaiting owner (escalation esc1): needs a human call", text)
+
+    def test_pack_has_no_tracker_line_without_an_issue(self):
+        # The graph answers with the default that the query names, so the fake does the same.
+        task = self._routes()[0][1][0]
+
+        def pack(issue):
+            def ask(*queries, **_):
+                text = next(q for q, _ in queries if "t.streamId AS streamId" in q)
+                task["ytIssue"] = issue or re.search(r"coalesce\(t\.ytIssue,'(.*?)'\)", text)[1]
+                return fakeneoize.answer(queries, [("t.streamId AS streamId", [task])])
+            with mock.patch.object(wf.graph, "ask", ask):
+                return _capture(wf.cmd_pack, _args(task="t1"))
+        self.assertIn("TASK t1  [IN_PROGRESS]  T\n  stream: s\n", pack(None))
+        self.assertIn("TASK t1  [IN_PROGRESS]  T\n  YouTrack: X-1\n  stream: s\n", pack("X-1"))
 
     def test_pack_renders_the_new_evidence_kinds(self):
         with _fake_graph(self._routes()):
