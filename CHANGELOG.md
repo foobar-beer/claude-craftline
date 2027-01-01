@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- The commands name the neoize commands as Claude Code registers them, for example `/neoize:neoize-refresh`. They said `/neoize:refresh`, which Claude Code does not know. `/craftline:create-content` names `/craftline:init-stream` with its prefix.
+
 ## 0.3.1
 
 - `/craftline:init-stream` includes `wf migrate` and the merge check that `wf done` asks for.
