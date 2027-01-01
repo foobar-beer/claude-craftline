@@ -19,19 +19,13 @@ import os
 import re
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(_HERE, "..", "lib"), os.path.join(_HERE, "..", "scripts")]
 import hookutil  # noqa: E402
-
-# The work-state labels, mirroring templates/workstate.schema.json in the neoize plugin.
-WORKSTATE_LABELS = [
-    'Stream', 'Task', 'AcceptanceCriterion', 'Evidence', 'Review', 'Deferral',
-    'Escalation', 'Blocker', 'Contract', 'Release', 'Session', 'UsageSample',
-]
 
 # A command that runs Cypher against the graph outside wf.
 CYPHER_INVOCATION = (r'\bneoize\s+query\b', r'\bcypher-shell\b')
 WRITE_CLAUSE = re.compile(r'\b(MERGE|CREATE|SET|DELETE|REMOVE|DETACH\s+DELETE)\b', re.I)
-LABEL_REF = re.compile(r':(' + '|'.join(WORKSTATE_LABELS) + r')\b')
 SCHEMA_OP = re.compile(r'\b(CONSTRAINT|INDEX)\b', re.I)
 
 
@@ -60,7 +54,8 @@ def main():
         allow()  # constraint / index work, as wf migrate does, is not a data write
     if not WRITE_CLAUSE.search(cmd):
         allow()  # a read is fine
-    m = LABEL_REF.search(cmd)
+    import wfschema  # here, because only a command that gets this far needs the labels
+    m = re.search(r':(' + '|'.join(wfschema.labels()) + r')\b', cmd)
     if not m:
         allow()
 

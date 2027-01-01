@@ -61,6 +61,8 @@ import sys
 import tempfile
 import time
 
+WF = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wf")  # the wf CLI of this plugin
+
 VALID_VERDICTS = ("pass", "fail", "needs-changes", "inconclusive")
 DISSENT = ("fail", "needs-changes")
 _SHELL_EXTS = (".sh", ".bash", ".zsh", ".ksh")
@@ -268,14 +270,14 @@ def main(argv=None):
                          "because the diff and spec are in the prompt, so a focused review needs few turns)")
     ap.add_argument("--timeout", type=int, default=600, help="seconds before the Grok run is abandoned")
     ap.add_argument("--grok", default=None, help="path to the grok CLI (default: found on PATH)")
-    ap.add_argument("--wf", default=None, help="path to the wf CLI (default: found on PATH)")
+    ap.add_argument("--wf", default=None, help="path to the wf CLI (default: the one of this plugin)")
     ap.add_argument("--dry-run", action="store_true",
                     help="build the diff and prompt and print the plan, without calling Grok or wf")
     args = ap.parse_args(argv)
 
     repo = os.path.abspath(args.repo)
     grok = args.grok or shutil.which("grok")
-    wf = args.wf or shutil.which("wf")
+    wf = args.wf or WF
 
     # No-credits guard first, so we never spend metered credits by accident. The session probe is a fast, non
     # agentic `grok models` login check retried on a transient negative, so a lone flaky check does not abort
@@ -328,9 +330,6 @@ def main(argv=None):
 
     if not grok:
         print("grok-review: the grok CLI was not found on PATH (--grok to point at it).", file=sys.stderr)
-        return 1
-    if not wf:
-        print("grok-review: the wf CLI was not found on PATH (--wf to point at it).", file=sys.stderr)
         return 1
 
     # A throwaway worktree at the head commit. Grok reads the real code there; anything it writes is thrown

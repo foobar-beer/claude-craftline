@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "wf": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/wf-mcp"],
+      "env": {
+        "CLAUDE_PLUGIN_OPTION_NEO4J_CONTAINER": "${user_config.neo4j_container}",
+        "CLAUDE_PLUGIN_OPTION_NEO4J_USER": "${user_config.neo4j_user}",
+        "CLAUDE_PLUGIN_OPTION_NEO4J_PASSWORD": "${user_config.neo4j_password}"
+      }
+    }
+  }
+}

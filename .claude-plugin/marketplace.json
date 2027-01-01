@@ -5,6 +5,7 @@
     "name": "Jakub Stonavsky",
     "url": "https://foobar.beer"
   },
+  "allowCrossMarketplaceDependenciesOn": ["foobar-beer"],
   "plugins": [
     {
       "name": "craftline",

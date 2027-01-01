@@ -3,7 +3,7 @@
 Craftline is a software-craftsmanship operating model for Claude Code. It is the layer that makes
 disciplined delivery the default: a session frames its work as tasks with acceptance criteria, builds and
 reviews through subagents on different models, then reaches DONE only through a gate that refuses a
-self-report. It is built on the neoize knowledge graph, which holds the work-state. It pairs with
+self-report. It is built on the neoize knowledge graph, which stores the work-state. It pairs with
 plainvoice for writing.
 
 This doc is the governing spec. A lead session reads it plus the graph to know what the system is and why.
@@ -35,8 +35,8 @@ The graph is the blackboard. Streams read and write nodes for all work-state. An
 channel stays available for advisory notes, but it never carries a scope decision: scope is a node, not a
 negotiation.
 
-Craftline owns the operating model. The graph, the work-state nodes and the `wf` gate live in neoize;
-craftline drives them. The writing path lives in plainvoice; craftline delegates to it. The boundary is
+Craftline owns the operating model, the work-state and the `wf` gate. The graph lives in neoize; craftline
+reaches it through `neoize api`. The writing path lives in plainvoice; craftline delegates to it. The boundary is
 deliberate and is set out in section 7.
 
 ## 2. The loop
@@ -60,7 +60,7 @@ For each task in a stream, in order:
 
 ## 3. The DONE gate
 
-DONE is reachable only through `wf done <task>` (the neoize work-state gate). It refuses unless:
+DONE is reachable only through `wf done <task>`. It refuses unless:
 
 - every acceptance criterion has satisfying Evidence,
 - the diff scan is clean (no provisional-work markers in the added lines),
@@ -144,10 +144,11 @@ operator's informed call, configured once, not a per-task gate.
 
 ## 7. The boundary: craftline, neoize, plainvoice
 
-- **neoize** owns the knowledge graph, the MCP read server, the lesson-surfacing hook, the work-state nodes
-  and the `wf` gate. Craftline depends on it.
-- **craftline** owns the operating model: the lead and its subagent roster, the session commands, the
-  standing-rules injection and the engineering guard hooks.
+- **neoize** owns the knowledge graph, the MCP read server, the lesson-surfacing hook and `neoize api`, the
+  interface other plugins use. Craftline depends on it.
+- **craftline** owns the operating model: the work-state records, the `wf` CLI with its gate and its MCP
+  tools, the lead and its subagent roster, the session commands, the standing-rules injection and the
+  engineering guard hooks.
 - **plainvoice** owns writing: the author's voice, the brief, the writer and the independent readers.
   Craftline's content commands delegate to it and skip cleanly when it is absent.
 

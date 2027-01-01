@@ -8,7 +8,7 @@ ends, the hook blocks the stop and tells it to finish the task (record evidence 
 wf submit so a different model reviews it), park it (wf block) or escalate (wf escalate). It never lets
 scope be dropped in silence.
 
-It fails OPEN: no graph, no docker or a slow query never traps the subagent (the query helper returns
+It fails OPEN: no neoize, no graph or a slow query never traps the subagent (the query helper returns
 None and the stop is allowed). An unexpected internal error fails open too, through run_guard, which
 names the hook on stderr so a broken gate is loud rather than a silent pass. It respects stop_hook_active,
 so it cannot loop past the continuation cap.
@@ -16,80 +16,26 @@ so it cannot loop past the continuation cap.
 Matched in hooks.json to ^craftline:implementer$ on SubagentStop, so it runs only when the
 implementer subagent stops. The task id is not a SubagentStop stdin field, so the hook reads the state
 from the graph: an IN_PROGRESS task for this product is work the implementer has not handed off.
-
-Connection and product resolve the same way as the neoize hooks: the plugin's configured options
-(CLAUDE_PLUGIN_OPTION_NEO4J_*), then a hand-set NEOIZE_NEO4J_* / NEOIZE_PRODUCT, then the local default.
 """
 import json
 import os
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import graph  # noqa: E402
 import hookutil  # noqa: E402
-
-
-def _conf(key, legacy_env, default):
-    return (os.environ.get("CLAUDE_PLUGIN_OPTION_" + key)
-            or os.environ.get(legacy_env)
-            or default)
-
-
-CONTAINER = _conf("NEO4J_CONTAINER", "NEOIZE_NEO4J_CONTAINER", "neoize-neo4j")
-USER = _conf("NEO4J_USER", "NEOIZE_NEO4J_USER", "neo4j")
-PASSWORD = _conf("NEO4J_PASSWORD", "NEOIZE_NEO4J_PASSWORD", "neoize-local")
-SHARED = "shared"
-
-
-def _product():
-    env = os.environ.get("NEOIZE_PRODUCT")
-    if env:
-        return env
-    for base in (os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd()):
-        if not base:
-            continue
-        try:
-            p = json.load(open(os.path.join(base, ".neoize", "project.json"),
-                               encoding="utf-8")).get("product")
-            if p:
-                return p
-        except Exception:
-            pass
-    proj = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    try:
-        top = subprocess.run(["git", "-C", proj, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, check=False).stdout.strip()
-        if top:
-            return os.path.basename(top)
-    except Exception:
-        pass
-    return os.path.basename(os.path.abspath(proj))
 
 
 def in_progress_tasks():
     """IN_PROGRESS tasks for this product as 'id  title' lines, or None if the graph is unreachable.
     Empty list means nothing is mid-flight."""
-    cur = _product()
-    products = [SHARED] if cur == SHARED else [SHARED, cur]
-    query = ("MATCH (t:Task) WHERE t.product IN $products AND t.state='IN_PROGRESS' "
-             "RETURN t.id + '  ' + coalesce(t.title,'') AS row ORDER BY t.id")
     try:
-        out = subprocess.run(
-            ["docker", "exec", "-i", CONTAINER, "cypher-shell",
-             "-u", USER, "-p", PASSWORD, "--format", "plain",
-             "--param", f"products => {json.dumps(products)}"],
-            input=query, text=True, capture_output=True, timeout=8,
-        )
+        rows = graph.ask("MATCH (t:Task) WHERE t.product IN $products AND t.state='IN_PROGRESS' "
+                         "RETURN t.id AS id, coalesce(t.title,'') AS title ORDER BY t.id",
+                         server="global", timeout=7)["results"][0]
     except Exception:
         return None
-    if out.returncode != 0:
-        return None
-    rows = []
-    for line in out.stdout.strip().splitlines():
-        t = line.strip().strip('"')
-        if t and t != "row":
-            rows.append(t)
-    return rows
+    return [f"{r['id']}  {r['title']}" for r in rows]
 
 
 def main():

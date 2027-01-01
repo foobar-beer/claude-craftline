@@ -29,7 +29,9 @@ CLAUDE_DIR = os.path.join(HOME, ".claude")
 PLUGINS_DIR = os.path.join(CLAUDE_DIR, "plugins")
 NEOIZE_HOME = os.path.join(HOME, ".neoize")
 GIT_ROOT = os.path.join(HOME, "Git")
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+import graph  # noqa: E402
 
 
 class Planner:
@@ -80,13 +82,14 @@ def _restore_tree_into(src_dir, dst_dir):
 
 def _import_products(snap):
     wsdir = os.path.join(snap, "neoize-home", "workstate")
-    wf = shutil.which("wf")
-    if not wf:
-        raise RuntimeError("wf not on PATH; cannot import work-state into the graph")
+    wf = os.path.join(HERE, "wf")
+    neoize = graph.find_neoize()
+    if not neoize:
+        raise RuntimeError(graph.NOT_FOUND)
     if not os.path.isdir(wsdir):
         print("    (no work-state exports in the snapshot, nothing to import)")
         return
-    r = subprocess.run([shutil.which("neoize") or "neoize", "apply"], capture_output=True, text=True)
+    r = subprocess.run([neoize, "apply"], capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError("neoize apply failed: " + (r.stderr or r.stdout).strip())
     for f in sorted(os.listdir(wsdir)):
