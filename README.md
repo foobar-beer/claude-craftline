@@ -87,14 +87,19 @@ craftline and can still run the old version.
 ## Tasks with `wf`
 
 `wf` is the command behind all of this. In a session it is there without any setup and the agents use it.
-`wf help` lists the commands and `wf help <command>` explains one. The same operations are also `wf_*` tools.
+`wf help` lists the commands and `wf help <command>` explains one.
+
+Thirteen of the commands are also tools for a session or an agent without Bash: `wf_status`, `wf_open`,
+`wf_pack`, `wf_stream`, `wf_task`, `wf_criterion`, `wf_evidence`, `wf_review`, `wf_start`, `wf_submit`,
+`wf_escalate`, `wf_done` and `wf_defer`. Everything else is only in the command, for example `merge-check`,
+`migrate`, `backup`, `import`, `block` and `resolve-escalation`.
 
 Run `wf migrate` once per graph. It makes the task ids unique and is safe to repeat.
 
 ### Merge check
 
-Two branches can each pass their tests and still break main together. So a task with a code change needs a
-merge check before `wf done`:
+Two branches can each pass their tests and still break main together. So every task with a diff needs a
+merge check before `wf done`, also when only docs changed:
 
 ```
 wf merge-check --task <id> --branch <branch> \
@@ -105,8 +110,27 @@ It merges the branch into the current `origin/main` in a temporary worktree, run
 and records the result. Your checkout is not touched. A conflict or a failing test is recorded as a fail.
 
 A pass counts only while `origin/main` and the branch stay where they were. After a new commit on either of
-them run it again. If a check makes no sense for a task, `wf done --allow-stale-merge --reason "<why>"` skips
-it and records the reason. A task with an empty diff needs none.
+them run it again. `wf done` does not fetch. It compares with `origin/main` as of the last fetch, so run
+`git fetch origin` before it.
+
+If a check makes no sense for a task, `wf done --allow-stale-merge --reason "<why>"` skips it and records the
+reason. A task with an empty diff needs none.
+
+Both commands use the repository in the folder that holds `.neoize`, wherever you run them. When your
+repositories lie below that folder, name the one you mean with `--repo`. When the branch you merge into is
+not `origin/main`, name it with `--base`. Give the same values to both commands:
+
+```
+wf merge-check --task <id> --repo <repo> --base origin/master \
+  --branch <branch> --test-cmd '<test command>'
+wf done <id> --repo <repo> --base origin/master \
+  --diff-file <file>
+```
+
+In a repository without a remote use the local branch, for example `--base main`. There is nothing to fetch
+then.
+
+The `wf_done` tool has neither `--repo` nor `--base` and cannot skip the check. In these cases use the command.
 
 ### Who approves a deferral
 
@@ -130,15 +154,25 @@ come from files. `wf backup` writes the tasks of the current product to `worksta
   repository with a remote, `wf backup` also commits everything in it and pushes. Use a private repository.
 - With a graph of its own for the project, the file is in the project's `.neoize`. You commit it yourself.
 
-`wf export` only writes the file. To restore into an empty graph:
+`wf export` only writes the file.
+
+**Before `neoize down --wipe` make a backup for every product that has tasks.** A backup holds one product and
+the wipe deletes all products in that graph. This lists the products with tasks:
 
 ```
-wf migrate
-wf import
+neoize query \
+  'MATCH (t:Task) RETURN t.product AS product, count(*) AS tasks'
 ```
 
-`wf import` reads the same file or the one you give it with `--file`. Run it in the project the tasks belong
-to. Do a backup before `neoize down --wipe`.
+Then run `wf backup` in a project of each of them. With the shared graph you can also stay in one project and
+name the product:
+
+```
+NEOIZE_PRODUCT=<product> wf backup
+```
+
+To restore into an empty graph run `wf migrate` once and then `wf import` for each product, in its project or
+with `NEOIZE_PRODUCT` the same way. `wf import` reads the same file or the one you give it with `--file`.
 
 ### A container with another name
 

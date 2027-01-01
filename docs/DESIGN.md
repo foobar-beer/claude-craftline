@@ -55,8 +55,8 @@ For each task in a stream, in order:
    checks each finding against the usage before it goes back to the implementer.
 4. **External second opinion**, on a bigger or high-risk task only: an outside-family reviewer records an
    independent Review. It never substitutes for the cross-model pass and is never silently skipped.
-5. **Merge check.** For a code change the lead runs `wf merge-check`. It tests the branch merged into the
-   current `origin/main` and records the result on the task.
+5. **Merge check.** For every task with a diff the lead runs `wf merge-check`. It tests the branch
+   merged into the current `origin/main` and records the result on the task.
 6. **Gate.** The lead runs `wf done`. It refuses unless every requirement is met and writes nothing on a
    refusal.
 
@@ -66,8 +66,8 @@ DONE is reachable only through `wf done <task>`. It refuses unless:
 
 - every acceptance criterion has satisfying Evidence,
 - the diff scan is clean (no provisional-work markers in the added lines),
-- a task with a code change has a merge check that passed against the current `origin/main` and the current
-  commit of its branch,
+- a task with a diff, docs included, has a merge check that passed against `origin/main` as of the last fetch
+  and the current commit of its branch,
 - a Review with verdict pass exists from a model different from the implementer.
 
 On a bigger or high-risk task it also requires a current external review to exist. The implementer records
@@ -78,7 +78,8 @@ lists every unmet requirement.
 
 The merge check exists because two branches can each be green and still break main together. A pass is bound
 to the two commits it tested, so a new commit on either side makes it stale. `wf done` only compares the
-commits. It never merges and never runs the tests itself.
+commits. It never fetches, never merges and never runs the tests itself. `--base` and `--repo` choose another
+target branch and another checkout.
 
 The gate takes the diff, the base and the checkout from the lead (`--diff-file`, `--base`, `--repo`). It keeps
 a hurried lead from skipping a step by accident. It is no protection against a lead who wants to get around it.
@@ -106,8 +107,9 @@ Craftline ships the enforcement that makes the rules deterministic rather than a
 | forbidden-commands | PreToolUse (Bash) | Refuse a fixed set of commands that destroy a machine. The list is in the script and cannot be configured |
 | protected-paths | PreToolUse (Write/Edit) | Ask for confirmation before a write to a secret or key file |
 
-Every guard is fast and idempotent. Each fails with a loud specific message that names the hook, the rule and
-the reason.
+Every guard is fast and idempotent. When it refuses or asks, the message says what it found, why that is a
+problem and what to do about it. It does not name the hook. Only a guard that crashes names itself, on stderr.
+It then lets the action through.
 
 The open tasks, the stop reminder and the compaction checkpoint read the graph. When neoize or the graph does
 not answer they say nothing about tasks and never hold up the session. They read the shared graph, so they

@@ -89,14 +89,19 @@ For each task, in order:
    run the external reviewer (`scripts/grok-review` ships as the default adapter). Pass it the usage text
    with `--usage-file`. It records an external Review. Its findings get the same check. An external
    dissent holds the gate until it is addressed or waived with a reason.
-4. **Gate.** You run it. For a code change run the merge check first. It tests the branch merged into the
-   current `origin/main` and has to be repeated when either of them gets a new commit. Then produce the
-   task's diff and hand it in:
+4. **Gate.** You run it. Every task with a diff needs the merge check first, also when only docs changed. It
+   tests the branch merged into the current `origin/main` and has to be repeated when either of them gets a
+   new commit. Then produce the task's diff and hand it in:
    ```bash
-   wf merge-check --task <task-id> --branch <branch> --test-cmd '<test command>'
-   git -C <repo> diff origin/main...<branch> > /tmp/<task>.diff
-   wf done <task-id> --diff-file /tmp/<task>.diff
+   wf merge-check --task <task-id> --repo <repo> --branch <branch> --test-cmd '<test command>'
+   git -C <repo> diff origin/main...<branch> > /tmp/<task-id>.diff
+   git -C <repo> fetch origin      # wf done does not fetch
+   wf done <task-id> --repo <repo> --diff-file /tmp/<task-id>.diff
    ```
+   If the work merges into another branch, for example `origin/master`, use it in the diff and add
+   `--base origin/master` to both `wf` commands. In a repository without a remote that is the local branch,
+   for example `--base main`. Leave out the fetch there.
+
    It refuses unless every criterion has satisfying evidence, the diff scan is clean, the merge check passed
    and a passing review from a different model exists (plus the external review on a bigger task). A refusal
    is information: fix the gap, do not reach for a waiver by reflex. The three waivers (`--allow-markers`,
