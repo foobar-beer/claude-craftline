@@ -117,3 +117,12 @@ def ask(*queries, server="project", timeout=None):
     if error["code"] in ("not_running", "unsupported_interface"):
         raise Unavailable(error["message"])
     raise QueryFailed(error["message"], answer, writes and error.get("may_have_run", True))
+
+
+def ask_some(*queries, **options):
+    """Like ask, but when a query fails or the time runs out, return what came before it. results is then
+    shorter than the queries."""
+    try:
+        return ask(*queries, **options)
+    except QueryFailed as exc:
+        return exc.answer

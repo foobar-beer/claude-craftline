@@ -72,6 +72,22 @@ class TestSessionContext(HookCase):
         proc = self.hook("session-context.py", env=self.neoize.env(PATH=old + ":/usr/bin:/bin"))
         self.assertIn("TODO         t1  First", proc.stdout)
 
+    def test_what_came_back_is_shown_when_a_later_query_fails_or_runs_out_of_time(self):
+        routes = [(OPEN, [{"state": "TODO", "id": "t1", "yt": "", "title": "First"}]),
+                  ("RETURN count(*) AS n", [{"n": 2}])]
+        unchecked = "  not checked, the graph did not answer: {} (run: wf status)"
+        for code in ("query_failed", "timeout"):
+            for fails_at, lines in ((1, [unchecked.format("escalations and drift")]),
+                                    (2, ["  open escalations needing a decision: 2", unchecked.format("drift")]),
+                                    (4, ["  open escalations needing a decision: 2", unchecked.format("drift")])):
+                with self.subTest(code=code, fails_at=fails_at):
+                    self.neoize.plan(routes, fails_at=fails_at,
+                                     error={"code": code, "message": "x", "may_have_run": True})
+                    proc = self.hook("session-context.py")
+                    self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+                    text = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+                    self.assertEqual(text.splitlines()[1:-1], ["  TODO         t1  First", *lines])
+
     def test_an_empty_board_says_nothing(self):
         self.neoize.plan([("RETURN count(*) AS n", [{"n": 0}])])
         self.assertEqual(self.hook("session-context.py").stdout, "")
@@ -99,6 +115,14 @@ class TestPrecompact(HookCase):
         write = call["request"]["queries"][1]
         self.assertIn("MERGE (s:Session {product:$product, id:$sid})", write["query"])
         self.assertEqual((write["params"]["sid"], write["params"]["trig"]), ("s-1", "auto"))
+
+    def test_the_tasks_reach_the_summary_when_the_session_record_fails(self):
+        for code in ("query_failed", "timeout"):
+            with self.subTest(code=code):
+                self.neoize.plan([("t.state IN ['IN_PROGRESS','IN_REVIEW']",
+                                   [{"id": "t1", "state": "IN_REVIEW", "title": "First"}])],
+                                 fails_at=1, error={"code": code, "message": "x", "may_have_run": True})
+                self.assertIn("    IN_REVIEW  t1  First\n", self.hook("precompact-checkpoint.py").stdout)
 
 
 class TestImplementerGate(HookCase):
