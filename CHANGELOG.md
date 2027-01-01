@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - `wf`, the DONE gate, the `wf_*` tools, the status command, the open tasks at session start, the stop reminder and the task part of the compaction summary now come with craftline. Every command, flag and output is the same and existing tasks carry on. The status command is `/craftline:status`.
-- craftline depends on neoize 0.18.0 or newer. Add its marketplace first: `/plugin marketplace add foobar-beer/claude-neoize`. Without it `wf` says what to install.
+- craftline depends on neoize 0.18.0 or newer. Add its marketplace first: `claude plugin marketplace add foobar-beer/claude-neoize`. Claude Code then installs neoize together with craftline. Without it Claude Code does not load craftline and `claude plugin list` shows the reason.
+- If you come from 0.2, update both plugins. The commands are in the README under "Updating from 0.2".
 - `wf` needs nothing on your PATH. Claude Code finds it in every session and every subagent. If you once linked `wf` into a folder on your PATH, remove that link, because it is found first.
 - A failed query stops `wf export` and `wf backup` with an error and the last good file stays. So does a graph with no tasks in it. `wf import` reports a failure instead of finishing quietly.
 - An import gives true/false and number values their type back, so an open escalation still shows as open. This also holds for older export files and for tasks an older version imported.

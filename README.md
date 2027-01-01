@@ -35,14 +35,38 @@ authoring and the reading audit to plainvoice when it is installed.
 
 ## Install
 
-Add the marketplace, then install the plugin:
+Add the marketplace of neoize first, then the one of craftline. Run this in a terminal:
 
 ```
-/plugin marketplace add foobar-beer/claude-craftline
-/plugin install craftline@craftline
+claude plugin marketplace add foobar-beer/claude-neoize
+claude plugin marketplace add foobar-beer/claude-craftline
+claude plugin install craftline@craftline
 ```
 
-Install neoize the same way if you have not already. Restart the session so the hooks and agents load.
+The last command installs neoize too. Restart Claude Code so the hooks, the agents and `wf` load. Then run
+`/neoize:neoize-init` in your project. It starts the graph that keeps the tasks.
+
+If a session starts without craftline, neoize is missing or older than 0.18.0. The commands below fix the
+second case.
+
+### Updating from 0.2
+
+Up to craftline 0.2 the `wf` command came with neoize. Now it comes with craftline, so update both:
+
+```
+claude plugin marketplace update
+claude plugin update neoize@foobar-beer
+claude plugin update craftline@craftline
+```
+
+Do not skip the first command. Without it an update can answer that you already have the latest version.
+Restart Claude Code after the last one. Your tasks stay in the graph.
+
+A new craftline does not load with neoize 0.17. An old craftline has no `wf` of its own and with neoize 0.18
+the open tasks no longer show at session start.
+
+If you once linked `wf` into a folder on your PATH, remove that link. It is found before the one from
+craftline and can still run the old version.
 
 ## Commands
 
