@@ -41,7 +41,7 @@ If a feature or a notable behaviour change shipped, keep the checks in sync:
 - its automated coverage (unit, integration or e2e), for the behaviour that changed
 - screenshots or other captured artifacts, if the UI changed
 - the knowledge graph, if the project uses neoize and the change touched the structural surface: run
-  `/neoize:refresh` to rebuild the structural projection and reload, and let it flag anything a change
+  `/neoize:neoize-refresh` to rebuild the structural projection and reload, and let it flag anything a change
   half-landed. The graph work is the neoize plugin's job, so defer to it rather than driving the
   collector by hand here.
 
@@ -53,7 +53,7 @@ A situational gotcha anchored to specific code lives in the knowledge graph's le
 `CLAUDE.md`. Wrapping it is a reconcile, not an append: appending without re-checking what changed is
 how `CLAUDE.md` grew stale before.
 
-If the project uses neoize, this whole step is the plugin's `/neoize:wrap` skill, so run it rather
+If the project uses neoize, this whole step is the plugin's `/neoize:neoize-wrap` skill, so run it rather
 than hand-editing lessons here. It authors new lessons with their anchors and provenance, reconciles
 the lessons on the code you touched (correcting, superseding or retiring a stale one), treats a closed
 ticket's number as a reconcile trigger, and shows the proposed adds, retires and supersedes for the

@@ -21,7 +21,7 @@ voice, the author runs `/plainvoice:calibrate` first.
 ## 1. Frame it as a task first
 
 A piece that will be published is work, so it gets a task with acceptance criteria like any other. In a
-stream, create the task now (see `/init-stream`):
+stream, create the task now (see `/craftline:init-stream`):
 
 ```bash
 wf task <task-id> --stream <stream-id> --title "<the piece, in one line>"

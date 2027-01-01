@@ -79,7 +79,7 @@ Do not restate what already shipped.
 
 If the project uses neoize, make the graph available for every session to query. This is the neoize
 plugin's job, so defer to it rather than driving Docker here: bring the graph up with `neoize up` (or
-`/neoize:init` on a fresh project), and run `/neoize:refresh` after a structural change. It is
+`/neoize:neoize-init` on a fresh project), and run `/neoize:neoize-refresh` after a structural change. It is
 tolerant by design: if Docker is absent or Neo4j will not start, note it and move on. Skip the whole
 step for a project with no graph, or when nothing this session will touch the structural surface.
 
