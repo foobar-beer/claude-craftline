@@ -25,6 +25,7 @@ either way; the tracker, when there is one, is the durable human-facing record.
 Do not create a second stream for work that already has one.
 
 ```bash
+wf migrate           # once per graph, safe to repeat
 wf status            # streams and tasks that already exist for this product
 wf open              # open tasks, if any
 ```
@@ -88,15 +89,18 @@ For each task, in order:
    run the external reviewer (`scripts/grok-review` ships as the default adapter). Pass it the usage text
    with `--usage-file`. It records an external Review. Its findings get the same check. An external
    dissent holds the gate until it is addressed or waived with a reason.
-4. **Gate.** You run it. Produce the task's diff, then hand it in:
+4. **Gate.** You run it. For a code change run the merge check first. It tests the branch merged into the
+   current `origin/main` and has to be repeated when either of them gets a new commit. Then produce the
+   task's diff and hand it in:
    ```bash
-   git -C <repo> diff origin/main...HEAD > /tmp/<task>.diff
+   wf merge-check --task <task-id> --branch <branch> --test-cmd '<test command>'
+   git -C <repo> diff origin/main...<branch> > /tmp/<task>.diff
    wf done <task-id> --diff-file /tmp/<task>.diff
    ```
-   It refuses unless every criterion has satisfying evidence, the diff scan is clean, the tests pass and
-   a passing review from a different model exists (plus the external review on a bigger task). A refusal
-   is information: fix the gap, do not reach for a waiver by reflex. The two waivers (`--allow-markers`,
-   `--allow-external-dissent`) each need a `--reason`. Each is recorded as evidence.
+   It refuses unless every criterion has satisfying evidence, the diff scan is clean, the merge check passed
+   and a passing review from a different model exists (plus the external review on a bigger task). A refusal
+   is information: fix the gap, do not reach for a waiver by reflex. The three waivers (`--allow-markers`,
+   `--allow-external-dissent`, `--allow-stale-merge`) each need a `--reason`. Each is recorded as evidence.
 
 **Check each finding before you send it back.** You decide what the implementer works on, so an invented
 finding that you pass on is your mistake as much as the reviewer's. A finding holds if it names a real user,

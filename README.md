@@ -14,8 +14,9 @@ authoring and the reading audit to plainvoice when it is installed.
 ## What it gives you
 
 - **A gated DONE.** `wf done` refuses to mark a task done unless every acceptance criterion has evidence,
-  the diff scan is clean, the tests pass and a passing review from a different model exists. On a bigger or
-  high-risk task it also requires an external second opinion. A refusal writes nothing and lists every gap.
+  the diff scan is clean, the tests pass on the merge with `origin/main` and a passing review from a different
+  model exists. On a bigger or high-risk task it also requires an external second opinion. A refusal writes
+  nothing and lists every gap.
 - **Cross-model review.** The implementer and the reviewer run on different model families, so the passing
   review is a genuine second read rather than the author grading their own work.
 - **A disposable lead.** One lead session owns a stream. Its whole state lives in the graph, so a killed or
@@ -62,6 +63,9 @@ claude plugin update craftline@craftline
 Do not skip the first command. Without it an update can answer that you already have the latest version.
 Restart Claude Code after the last one. Your tasks stay in the graph.
 
+The first session after the update can start without the list of open tasks, because neoize has not told
+craftline yet where it is. `wf open` shows them and the next session has the list again.
+
 A new craftline does not load with neoize 0.17. An old craftline has no `wf` of its own and with neoize 0.18
 the open tasks no longer show at session start.
 
@@ -72,12 +76,81 @@ craftline and can still run the old version.
 
 | Command | What it does |
 | --- | --- |
-| `/init-session` | Where did I leave off: branch and dirty state across repos, open PRs, in-flight tickets and work-state |
-| `/init-stream` | Enter stream mode: become the lead, frame the tasks and acceptance criteria, drive the build-review-gate loop |
-| `/wrap-session` | End of session: record what shipped, update durable rules, save memory |
-| `/cleanup-session` | Optional tidy before ending a session |
-| `/create-content` | Run a writing task through the loop, delegating the authoring to plainvoice |
-| `/audit-content` | Gate a writing task on plainvoice's independent reading audit |
+| `/craftline:init-session` | Where did I leave off: branch and dirty state across repos, open PRs, in-flight tickets and work-state |
+| `/craftline:init-stream` | Enter stream mode: become the lead, frame the tasks and acceptance criteria, drive the build-review-gate loop |
+| `/craftline:status` | The open tasks by state, what waits for the owner and the drift findings |
+| `/craftline:wrap-session` | End of session: record what shipped, update durable rules, save memory |
+| `/craftline:cleanup-session` | Optional tidy before ending a session |
+| `/craftline:create-content` | Run a writing task through the loop, delegating the authoring to plainvoice |
+| `/craftline:audit-content` | Gate a writing task on plainvoice's independent reading audit |
+
+## Tasks with `wf`
+
+`wf` is the command behind all of this. In a session it is there without any setup and the agents use it.
+`wf help` lists the commands and `wf help <command>` explains one. The same operations are also `wf_*` tools.
+
+Run `wf migrate` once per graph. It makes the task ids unique and is safe to repeat.
+
+### Merge check
+
+Two branches can each pass their tests and still break main together. So a task with a code change needs a
+merge check before `wf done`:
+
+```
+wf merge-check --task <id> --branch <branch> \
+  --test-cmd 'python3 -m unittest discover -s tests'
+```
+
+It merges the branch into the current `origin/main` in a temporary worktree, runs your test command there
+and records the result. Your checkout is not touched. A conflict or a failing test is recorded as a fail.
+
+A pass counts only while `origin/main` and the branch stay where they were. After a new commit on either of
+them run it again. If a check makes no sense for a task, `wf done --allow-stale-merge --reason "<why>"` skips
+it and records the reason. A task with an empty diff needs none.
+
+### Who approves a deferral
+
+Only the owner can put a task off. An agent asks with `wf escalate`, then the owner decides:
+
+```
+wf resolve-escalation <escalation-id> --by owner
+wf defer <task> --reason "<why>" --approved-by owner
+```
+
+`wf defer` refuses until an escalation of that task is resolved by the approver. The approver is called
+`owner`. To use another name, set `"approver"` in `.neoize/project.json` or the variable `NEOIZE_APPROVER`,
+which wins over the file.
+
+### Backup and restore
+
+Tasks live only in the graph. Nothing else in it can be lost for good, because lessons and the code graph
+come from files. `wf backup` writes the tasks of the current product to `workstate/<product>.json`:
+
+- With the shared graph, which is the default, the file is in `~/.neoize`. If you made that folder a git
+  repository with a remote, `wf backup` also commits everything in it and pushes. Use a private repository.
+- With a graph of its own for the project, the file is in the project's `.neoize`. You commit it yourself.
+
+`wf export` only writes the file. To restore into an empty graph:
+
+```
+wf migrate
+wf import
+```
+
+`wf import` reads the same file or the one you give it with `--file`. Run it in the project the tasks belong
+to. Do a backup before `neoize down --wipe`.
+
+### A container with another name
+
+If you changed the container, user or password in the options of neoize, set the same values in the options of
+craftline. The options reach the hooks and the tools but not the Bash tool. For `wf` there, add the variables
+to `env` in `~/.claude/settings.json`:
+
+```json
+{ "env": { "NEOIZE_NEO4J_CONTAINER": "my-neo4j" } }
+```
+
+The other two are `NEOIZE_NEO4J_USER` and `NEOIZE_NEO4J_PASSWORD`.
 
 ## Agents
 

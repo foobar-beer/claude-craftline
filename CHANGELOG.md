@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- `/craftline:init-stream` includes `wf migrate` and the merge check that `wf done` asks for.
+- The README explains the merge check, who approves a deferral, backup and restore.
+
 ## 0.3.0
 
 - `wf`, the DONE gate, the `wf_*` tools, the status command, the open tasks at session start, the stop reminder and the task part of the compaction summary now come with craftline. Every command, flag and output is the same and existing tasks carry on. The status command is `/craftline:status`.
