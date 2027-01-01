@@ -3,10 +3,12 @@
 or neoize on PATH. A fake neoize command answers. Run with: python3 tests/test_task_hooks.py"""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -53,6 +55,39 @@ class TestSessionContext(HookCase):
         [call] = self.neoize.calls()
         self.assertEqual(call["request"]["server"], "global")
 
+    def test_the_first_session_has_the_list_although_neoize_publishes_later(self):
+        # The hooks of two plugins start together. An older neoize on PATH must not be taken instead.
+        self.neoize.plan([(OPEN, [{"state": "TODO", "id": "t1", "yt": "", "title": "First"}]),
+                          ("RETURN count(*) AS n", [{"n": 0}])])
+        old = os.path.join(self.tmp, "old")
+        os.makedirs(old)
+        with open(os.path.join(old, "neoize"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nexit 2\n")
+        os.chmod(os.path.join(old, "neoize"), 0o755)
+        place = os.path.join(self.neoize.home, "run", "location.json")
+        os.rename(place, place + ".later")
+        publish = threading.Timer(1, os.rename, (place + ".later", place))
+        publish.start()
+        self.addCleanup(publish.join)
+        proc = self.hook("session-context.py", env=self.neoize.env(PATH=old + ":/usr/bin:/bin"))
+        self.assertIn("TODO         t1  First", proc.stdout)
+
+    def test_what_came_back_is_shown_when_a_later_query_fails_or_runs_out_of_time(self):
+        routes = [(OPEN, [{"state": "TODO", "id": "t1", "yt": "", "title": "First"}]),
+                  ("RETURN count(*) AS n", [{"n": 2}])]
+        unchecked = "  not checked, the graph did not answer: {} (run: wf status)"
+        for code in ("query_failed", "timeout"):
+            for fails_at, lines in ((1, [unchecked.format("escalations and drift")]),
+                                    (2, ["  open escalations needing a decision: 2", unchecked.format("drift")]),
+                                    (4, ["  open escalations needing a decision: 2", unchecked.format("drift")])):
+                with self.subTest(code=code, fails_at=fails_at):
+                    self.neoize.plan(routes, fails_at=fails_at,
+                                     error={"code": code, "message": "x", "may_have_run": True})
+                    proc = self.hook("session-context.py")
+                    self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+                    text = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+                    self.assertEqual(text.splitlines()[1:-1], ["  TODO         t1  First", *lines])
+
     def test_an_empty_board_says_nothing(self):
         self.neoize.plan([("RETURN count(*) AS n", [{"n": 0}])])
         self.assertEqual(self.hook("session-context.py").stdout, "")
@@ -80,6 +115,14 @@ class TestPrecompact(HookCase):
         write = call["request"]["queries"][1]
         self.assertIn("MERGE (s:Session {product:$product, id:$sid})", write["query"])
         self.assertEqual((write["params"]["sid"], write["params"]["trig"]), ("s-1", "auto"))
+
+    def test_the_tasks_reach_the_summary_when_the_session_record_fails(self):
+        for code in ("query_failed", "timeout"):
+            with self.subTest(code=code):
+                self.neoize.plan([("t.state IN ['IN_PROGRESS','IN_REVIEW']",
+                                   [{"id": "t1", "state": "IN_REVIEW", "title": "First"}])],
+                                 fails_at=1, error={"code": code, "message": "x", "may_have_run": True})
+                self.assertIn("    IN_REVIEW  t1  First\n", self.hook("precompact-checkpoint.py").stdout)
 
 
 class TestImplementerGate(HookCase):
@@ -132,7 +175,8 @@ class TestHookLimits(unittest.TestCase):
                 source = fh.read()
             if name in TASK_HOOKS:
                 timeout = int(source.split('server="global", timeout=')[1].split(")")[0])
-                self.assertLess(timeout * 1.25 + 1, limit, name)
+                wait = re.search(r"wait_for_neoize\((\d+)\)", source)
+                self.assertLess(timeout * 1.25 + (int(wait[1]) if wait else 0) + 1, limit, name)
         self.assertLessEqual(set(TASK_HOOKS), set(limits))
 
 
@@ -145,6 +189,16 @@ class TestDirectWriteGuard(HookCase):
     def test_every_label_of_the_schema_is_guarded(self):
         for label in wfschema.labels():
             self.assertEqual(self.decide(f'neoize query "MATCH (n:{label}) SET n.x=1"'), "deny", label)
+
+    def test_neoize_api_is_guarded_like_neoize_query(self):
+        def piped(query, command):
+            return "echo '" + json.dumps({"interface": 1, "queries": [{"query": query}]}) + "' | " + command
+        for command in ("neoize api", "/opt/plugins/neoize/bin/neoize api", "python3 scripts/neoize api",
+                        '"$PLUGIN/bin/neoize" api'):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(piped("MATCH (t:Task {id:'t1'}) SET t.state='DONE'", command)), "deny")
+                self.assertEqual(self.decide(piped("MATCH (t:Task) RETURN t.state", command)), "allow")
+                self.assertEqual(self.decide(piped("MERGE (l:Lesson {id:'x'}) SET l.text='y'", command)), "allow")
 
     def test_the_rest_passes_as_before(self):
         for command in ('neoize query "MATCH (t:Task) RETURN t"', 'neoize query "MERGE (:Lesson {id:1})"',

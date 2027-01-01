@@ -101,6 +101,24 @@ class TestRealGraph(unittest.TestCase):
         self.assertIn("illegal transition DONE", self.run_wf("start", "t").stderr)
         self.assertIn("stream 's': READY", self.wf("release-readiness", "--stream", "s"))
 
+    def test_a_task_with_nothing_optional_shows_no_placeholder(self):
+        seen = [self.wf("stream", "s", "--title", "S"), self.wf("task", "t", "--stream", "s", "--title", "T"),
+                self.wf("criterion", "--task", "t", "--id", "c", "--kind", "manual", "--text", "x"),
+                self.wf("start", "t"), self.wf("evidence", "--task", "t", "--kind", "manual", "--ref", "x"),
+                self.wf("evidence", "--task", "t", "--criterion", "c", "--kind", "manual", "--ref", "x"),
+                self.wf("review", "--task", "t", "--reviewer", "m", "--verdict", "fail"),
+                self.wf("escalate", "--reason", "x", "--task", "t"), self.wf("escalate", "--reason", "x"),
+                self.wf("escalate", "--reason", "x", "--stream", "s")]
+        for command in (["pack", "t"], ["open"], ["open", "--stream", "s"], ["status"], ["drift"],
+                        ["drift", "--json"], ["release-readiness", "--stream", "s"], ["submit", "t"], ["done", "t"]):
+            proc = self.run_wf(*command)
+            seen.append(proc.stdout + proc.stderr)
+        seen += [self.hook(name).stdout + self.hook(name).stderr
+                 for name in ("session-context.py", "precompact-checkpoint.py", "stop-completion-nudge.py")]
+        self.assertIn("TASK t  [IN_PROGRESS]  T\n  stream: s\n", seen[10])
+        for text in seen:
+            self.assertNotRegex(text, r"NULL|None|null")
+
     def test_work_from_neoize_0_17_1_carries_on(self):
         self.wf("import", "--file", OLD_EXPORT)
         status = self.wf("status")

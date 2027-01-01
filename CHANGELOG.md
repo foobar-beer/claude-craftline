@@ -4,6 +4,11 @@
 
 - `/craftline:init-stream` includes `wf migrate` and the merge check that `wf done` asks for.
 - The README explains the merge check, who approves a deferral, backup and restore.
+- The first session after an install or an update starts with the list of open tasks too.
+- A slow graph no longer hides the open tasks at session start or in the compaction summary. What did not arrive in time is named as not checked.
+- `wf pack` leaves the YouTrack line out when the task has no issue.
+- The guard against direct task writes covers `neoize api` too.
+- When neoize does not answer, only a `wf` command that writes warns that a change may have been made.
 
 ## 0.3.0
 

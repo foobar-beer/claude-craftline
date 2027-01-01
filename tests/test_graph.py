@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -78,15 +79,17 @@ class TestAsk(GraphCase):
         self.assertEqual(caught.exception.answer["results"], [[{"a": 1}]])
         self.assertFalse(caught.exception.may_have_run)
 
-    def test_a_crash_or_a_hang_counts_as_may_have_run(self):
+    def test_a_crash_or_a_hang_counts_as_may_have_run_for_a_write(self):
         for plan, text in (({"raw": "", "exit": 1, "stderr": "Traceback\nValueError: x\n"}, "ValueError: x"),
                            ({"sleep": 5}, "did not answer")):
             with self.subTest(plan=plan):
                 self.neoize.plan(**plan)
-                with self.assertRaises(graph.QueryFailed) as caught:
-                    graph.ask("A", timeout=0.8)
-                self.assertIn(text, str(caught.exception))
-                self.assertTrue(caught.exception.may_have_run)
+                for queries, writes in ((["MATCH (n) RETURN n.created"], False),
+                                        (["MATCH (n) RETURN n", "MATCH (n) SET n.x=1"], True)):
+                    with self.assertRaises(graph.QueryFailed) as caught:
+                        graph.ask(*queries, timeout=0.8)
+                    self.assertIn(text, str(caught.exception))
+                    self.assertEqual(caught.exception.may_have_run, writes)
 
 
 class TestFindNeoize(GraphCase):
@@ -109,6 +112,54 @@ class TestFindNeoize(GraphCase):
                     with open(place, "w", encoding="utf-8") as fh:
                         fh.write(content)
                 self.assertIsNone(graph.find_neoize())
+
+
+class TestWaitForNeoize(GraphCase):
+    def setUp(self):
+        super().setUp()
+        self.place = os.path.join(self.neoize.home, "run", "location.json")
+        with open(self.place, encoding="utf-8") as fh:
+            self.good = json.load(fh)
+
+    def publish(self, **place):
+        with open(self.place, "w", encoding="utf-8") as fh:
+            json.dump({**self.good, **place}, fh)
+
+    def waits(self, limit=5):
+        """How often it looked again before it went on. neoize publishes during the third pause."""
+        pauses = []
+
+        def sleep(_):
+            pauses.append(1)
+            if len(pauses) == 3:
+                self.publish()
+        with mock.patch.object(graph.time, "sleep", sleep):
+            graph.wait_for_neoize(limit)
+        return len(pauses)
+
+    def test_no_pause_when_the_place_is_known(self):
+        # Also when the graph is off, because nothing is asked here.
+        self.assertEqual(self.waits(), 0)
+        self.publish(version="0.19.0")
+        self.assertEqual(self.waits(), 0)
+        self.assertEqual(self.neoize.calls(), [])
+
+    def test_it_goes_on_once_neoize_has_published(self):
+        os.remove(self.place)
+        self.assertEqual(self.waits(), 3)
+        self.assertEqual(graph.find_neoize(), self.neoize.command)
+
+    def test_a_removed_or_too_old_neoize_is_not_taken(self):
+        for old in ({"command": os.path.join(self.tmp, "removed", "neoize")}, {"version": "0.17.9"}):
+            with self.subTest(old=old):
+                self.publish(**old)
+                self.assertEqual(self.waits(), 3)
+
+    def test_it_gives_up_at_the_limit(self):
+        os.remove(self.place)
+        begun = time.monotonic()
+        graph.wait_for_neoize(0.2)
+        self.assertLess(time.monotonic() - begun, 2)
 
 
 class TestWhatTheUserReads(GraphCase):
@@ -146,11 +197,24 @@ class TestWhatTheUserReads(GraphCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_a_write_with_a_lost_answer_says_to_look_first(self):
-        self.neoize.plan(fails_at=0, error=dict(FAILURE, message="connection lost.", may_have_run=True))
-        proc = self.wf("stream", "s", "--title", "x")
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("connection lost. A change may have been made", proc.stderr)
-        self.assertEqual(len(self.neoize.calls()), 1)  # and it was not sent again
+        for message in ("connection lost.", "connection lost"):
+            with self.subTest(message=message):
+                self.neoize.plan(fails_at=0, error=dict(FAILURE, message=message, may_have_run=True))
+                before = len(self.neoize.calls())
+                proc = self.wf("stream", "s", "--title", "x")
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("connection lost. A change may have been made", proc.stderr)
+                self.assertEqual(len(self.neoize.calls()), before + 1)  # and it was not sent again
+
+    def test_a_reading_command_with_a_lost_answer_does_not_speak_of_a_change(self):
+        for plan in ({"fails_at": 0, "error": dict(FAILURE, message="connection lost", may_have_run=True)},
+                     {"raw": "", "exit": 1, "stderr": "connection lost\n"}):
+            self.neoize.plan(**plan)
+            for argv in (["status"], ["pack", "t"], ["open"], ["release-readiness", "--stream", "s"], ["export"]):
+                with self.subTest(plan=plan, argv=argv):
+                    proc = self.wf(*argv)
+                    self.assertIn("connection lost\n", proc.stderr)
+                    self.assertNotIn("change", proc.stderr)
 
 
 class TestManifest(unittest.TestCase):

@@ -3,9 +3,9 @@
 
 The work-state layer's integrity rests on `wf` being the only writer: DONE and DEFERRED are reachable
 only through `wf done` and `wf defer`, which check evidence, a cross-model review and an approved
-escalation. A direct Cypher write (`neoize query "... SET t.state='DONE'"`, `cypher-shell`, `docker exec
-... cypher-shell`) would walk straight past that, so this blocks a write clause aimed at a work-state
-label and points back at the CLI.
+escalation. A direct Cypher write (`neoize query "... SET t.state='DONE'"`, a request piped into `neoize
+api`, `cypher-shell`, `docker exec ... cypher-shell`) would walk straight past that, so this blocks a write
+clause aimed at a work-state label and points back at the CLI.
 
 It only inspects the agent's own Bash commands. `wf` reaches the database through its own subprocess,
 which this hook never sees, so the legitimate path is untouched. Schema operations (CREATE CONSTRAINT /
@@ -24,7 +24,7 @@ sys.path[:0] = [os.path.join(_HERE, "..", "lib"), os.path.join(_HERE, "..", "scr
 import hookutil  # noqa: E402
 
 # A command that runs Cypher against the graph outside wf.
-CYPHER_INVOCATION = (r'\bneoize\s+query\b', r'\bcypher-shell\b')
+CYPHER_INVOCATION = (r'\bneoize\s+query\b', r'\bneoize["\']?\s+api\b', r'\bcypher-shell\b')
 WRITE_CLAUSE = re.compile(r'\b(MERGE|CREATE|SET|DELETE|REMOVE|DETACH\s+DELETE)\b', re.I)
 SCHEMA_OP = re.compile(r'\b(CONSTRAINT|INDEX)\b', re.I)
 

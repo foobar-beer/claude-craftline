@@ -32,7 +32,8 @@ def main():
     try:
         import graph
         # toInteger, because a count restored by an older `wf import` is text and "3" + 1 would be "31".
-        tasks = graph.ask(
+        # The list still counts when the write after it fails.
+        tasks = graph.ask_some(
             "MATCH (t:Task) WHERE t.product IN $products AND t.state IN ['IN_PROGRESS','IN_REVIEW'] "
             "RETURN t.id AS id, t.state AS state, t.title AS title ORDER BY t.state",
             ("MERGE (s:Session {product:$product, id:$sid}) "
