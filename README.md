@@ -22,8 +22,9 @@ authoring and the reading audit to plainvoice when it is installed.
   compacted lead resumes with no loss.
 - **Standing rules that survive compaction.** The universal craftsmanship rules are re-injected at every
   session start, most importantly after a compaction, so a rule never quietly expires out of context.
-- **Engineering guards.** PreToolUse hooks refuse a direct push to the default branch, a direct Cypher
-  write to work-state, a configured set of dangerous commands and a write to a protected path.
+- **Engineering guards.** PreToolUse hooks ask for confirmation before a direct push to `main` or `master`
+  and before a write to a secret or key file. They refuse a direct Cypher write to work-state and a fixed
+  set of commands that destroy a machine.
 
 ## Requirements
 

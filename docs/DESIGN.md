@@ -86,10 +86,10 @@ Craftline ships the enforcement that makes the rules deterministic rather than a
 | --- | --- | --- |
 | standing-rules injector | SessionStart | Re-inject the standing rules so they survive compaction |
 | completion gate | SubagentStop (implementer) | Block the implementer from stopping while a task is IN_PROGRESS; name the honest exits |
-| no-push-to-main | PreToolUse (Bash) | Refuse a direct push to the default branch |
+| no-push-to-main | PreToolUse (Bash) | Ask for confirmation before a direct push to `main` or `master` |
 | no-direct-workstate-write | PreToolUse (Bash) | Refuse direct Cypher that mutates work-state labels; the `wf` CLI is the only path |
-| forbidden-commands | PreToolUse (Bash) | Refuse a configured set of dangerous commands |
-| protected-paths | PreToolUse (Write/Edit) | Refuse a write to a protected path |
+| forbidden-commands | PreToolUse (Bash) | Refuse a fixed set of commands that destroy a machine |
+| protected-paths | PreToolUse (Write/Edit) | Ask for confirmation before a write to a secret or key file |
 
 Every hook is fast, idempotent and logged. Each fails with a loud specific message that names the hook,
 the rule and the reason. A hook never blocks silently and never passes silently.
