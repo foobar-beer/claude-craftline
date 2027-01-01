@@ -6,6 +6,7 @@
 - The README explains the merge check, who approves a deferral, backup and restore.
 - The first session after an install or an update starts with the list of open tasks too.
 - `wf pack` leaves the YouTrack line out when the task has no issue.
+- The guard against direct task writes covers `neoize api` too.
 
 ## 0.3.0
 

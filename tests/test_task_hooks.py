@@ -166,6 +166,16 @@ class TestDirectWriteGuard(HookCase):
         for label in wfschema.labels():
             self.assertEqual(self.decide(f'neoize query "MATCH (n:{label}) SET n.x=1"'), "deny", label)
 
+    def test_neoize_api_is_guarded_like_neoize_query(self):
+        def piped(query, command):
+            return "echo '" + json.dumps({"interface": 1, "queries": [{"query": query}]}) + "' | " + command
+        for command in ("neoize api", "/opt/plugins/neoize/bin/neoize api", "python3 scripts/neoize api",
+                        '"$PLUGIN/bin/neoize" api'):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(piped("MATCH (t:Task {id:'t1'}) SET t.state='DONE'", command)), "deny")
+                self.assertEqual(self.decide(piped("MATCH (t:Task) RETURN t.state", command)), "allow")
+                self.assertEqual(self.decide(piped("MERGE (l:Lesson {id:'x'}) SET l.text='y'", command)), "allow")
+
     def test_the_rest_passes_as_before(self):
         for command in ('neoize query "MATCH (t:Task) RETURN t"', 'neoize query "MERGE (:Lesson {id:1})"',
                         'neoize query "CREATE CONSTRAINT x FOR (n:Task) REQUIRE n.id IS UNIQUE"', "wf done t1"):
