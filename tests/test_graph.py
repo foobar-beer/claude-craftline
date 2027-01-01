@@ -79,15 +79,17 @@ class TestAsk(GraphCase):
         self.assertEqual(caught.exception.answer["results"], [[{"a": 1}]])
         self.assertFalse(caught.exception.may_have_run)
 
-    def test_a_crash_or_a_hang_counts_as_may_have_run(self):
+    def test_a_crash_or_a_hang_counts_as_may_have_run_for_a_write(self):
         for plan, text in (({"raw": "", "exit": 1, "stderr": "Traceback\nValueError: x\n"}, "ValueError: x"),
                            ({"sleep": 5}, "did not answer")):
             with self.subTest(plan=plan):
                 self.neoize.plan(**plan)
-                with self.assertRaises(graph.QueryFailed) as caught:
-                    graph.ask("A", timeout=0.8)
-                self.assertIn(text, str(caught.exception))
-                self.assertTrue(caught.exception.may_have_run)
+                for queries, writes in ((["MATCH (n) RETURN n.created"], False),
+                                        (["MATCH (n) RETURN n", "MATCH (n) SET n.x=1"], True)):
+                    with self.assertRaises(graph.QueryFailed) as caught:
+                        graph.ask(*queries, timeout=0.8)
+                    self.assertIn(text, str(caught.exception))
+                    self.assertEqual(caught.exception.may_have_run, writes)
 
 
 class TestFindNeoize(GraphCase):
@@ -195,11 +197,24 @@ class TestWhatTheUserReads(GraphCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_a_write_with_a_lost_answer_says_to_look_first(self):
-        self.neoize.plan(fails_at=0, error=dict(FAILURE, message="connection lost.", may_have_run=True))
-        proc = self.wf("stream", "s", "--title", "x")
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("connection lost. A change may have been made", proc.stderr)
-        self.assertEqual(len(self.neoize.calls()), 1)  # and it was not sent again
+        for message in ("connection lost.", "connection lost"):
+            with self.subTest(message=message):
+                self.neoize.plan(fails_at=0, error=dict(FAILURE, message=message, may_have_run=True))
+                before = len(self.neoize.calls())
+                proc = self.wf("stream", "s", "--title", "x")
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("connection lost. A change may have been made", proc.stderr)
+                self.assertEqual(len(self.neoize.calls()), before + 1)  # and it was not sent again
+
+    def test_a_reading_command_with_a_lost_answer_does_not_speak_of_a_change(self):
+        for plan in ({"fails_at": 0, "error": dict(FAILURE, message="connection lost", may_have_run=True)},
+                     {"raw": "", "exit": 1, "stderr": "connection lost\n"}):
+            self.neoize.plan(**plan)
+            for argv in (["status"], ["pack", "t"], ["open"], ["release-readiness", "--stream", "s"], ["export"]):
+                with self.subTest(plan=plan, argv=argv):
+                    proc = self.wf(*argv)
+                    self.assertIn("connection lost\n", proc.stderr)
+                    self.assertNotIn("change", proc.stderr)
 
 
 class TestManifest(unittest.TestCase):

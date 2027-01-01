@@ -7,6 +7,7 @@
 - The first session after an install or an update starts with the list of open tasks too.
 - `wf pack` leaves the YouTrack line out when the task has no issue.
 - The guard against direct task writes covers `neoize api` too.
+- When neoize does not answer, only a `wf` command that writes warns that a change may have been made.
 
 ## 0.3.0
 

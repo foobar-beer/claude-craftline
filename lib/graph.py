@@ -31,7 +31,8 @@ class Unavailable(Exception):
 
 class QueryFailed(Exception):
     """A query failed and the ones after it did not run. answer holds what came before it. may_have_run is
-    true when the failed query may have changed the graph, so it must not be sent again blindly."""
+    true when the call may have changed the graph, so it must not be sent again blindly. A call that only
+    reads never sets it."""
 
     def __init__(self, message, answer=None, may_have_run=False):
         super().__init__(message)
@@ -93,12 +94,13 @@ def ask(*queries, server="project", timeout=None):
     pairs = [(q, {}) if isinstance(q, str) else q for q in queries]
     request = {"interface": INTERFACE, "server": server, "timeout": timeout,
                "queries": [{"query": text, "params": params} for text, params in pairs]}
+    writes = any(re.search(r"\b(CREATE|MERGE|SET|DELETE|REMOVE)\b", text) for text, _ in pairs)
     limit = timeout * 1.25  # neoize keeps the timeout itself. This is for one that hangs.
     try:
         proc = subprocess.run([command, "api"], input=json.dumps(request), capture_output=True,
                               encoding="utf-8", env=_environment(), timeout=limit)
     except subprocess.TimeoutExpired:
-        raise QueryFailed(f"neoize did not answer within {limit:.0f}s.", may_have_run=True) from None
+        raise QueryFailed(f"neoize did not answer within {limit:.0f}s.", may_have_run=writes) from None
     except OSError as exc:
         raise Unavailable(f"the neoize at {command} does not start: {exc.strerror}") from None
     if proc.returncode == 2 and not proc.stdout:
@@ -107,11 +109,11 @@ def ask(*queries, server="project", timeout=None):
         answer = json.loads(proc.stdout)
     except ValueError:
         said = (proc.stderr.strip().splitlines() or ["nothing on stderr"])[-1]
-        raise QueryFailed(f"neoize stopped without an answer: {said}", may_have_run=True) from None
+        raise QueryFailed(f"neoize stopped without an answer: {said}", may_have_run=writes) from None
     answer["results"] = [r["rows"] for r in answer.get("results", [])]
     error = answer.get("error")
     if not error:
         return answer
     if error["code"] in ("not_running", "unsupported_interface"):
         raise Unavailable(error["message"])
-    raise QueryFailed(error["message"], answer, error.get("may_have_run", True))
+    raise QueryFailed(error["message"], answer, writes and error.get("may_have_run", True))

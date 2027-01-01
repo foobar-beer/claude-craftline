@@ -50,11 +50,18 @@ def _die(msg, code=1):
     return code
 
 
+def _sentence(exc):
+    """The message with a period, for when another sentence follows. Not every message has one."""
+    text = str(exc)
+    return text if text.endswith((".", "!", "?")) else text + "."
+
+
 def _explain(exc):
     """A failed query in one line. When the change may have been made, say so, because sending it again
     would record it twice."""
-    return f"graph error: {exc}" + (" A change may have been made all the same, so look before you repeat it."
-                                    if exc.may_have_run else "")
+    if not exc.may_have_run:
+        return f"graph error: {exc}"
+    return f"graph error: {_sentence(exc)} A change may have been made all the same, so look before you repeat it."
 
 
 # --------------------------------------------------------------------------- queries
@@ -1036,7 +1043,7 @@ def cmd_import(args):
     try:
         graph.ask(*writes, *_REL_DERIVATIONS, timeout=600)
     except graph.QueryFailed as exc:
-        return _die(f"import stopped, so not every record is back: {exc} It is safe to run the import again.")
+        return _die(f"import stopped, so not every record is back: {_sentence(exc)} It is safe to run the import again.")
     print(f"wf import: restored {restored} node(s) for product '{product}' from {path}, relationships re-derived.")
     return 0
 
