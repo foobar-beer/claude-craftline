@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""codex-review - run Codex as an external second opinion on a task's change and record the verdict.
+
+Codex is a cross-vendor reviewer, never an implementer and never the cross-model pass. This runs `codex exec`
+over a task's diff and records a Review node with reviewer 'codex', which the DONE gate then reads. The prompt,
+the throwaway checkout, the verdict and the recording are in extreview.py. Here is only what is Codex's own:
+
+  Subscription, not API credits. `codex exec` takes an API key, an access token or a workload identity from the
+  environment before the stored sign-in, so the child gets none of these variables. Then `codex login status`
+  has to report a ChatGPT sign-in, otherwise the review does not start. The output of that command is never
+  shown, because for an API key sign-in it contains a part of the key.
+
+  The user's config.toml is ignored, because it can name another model provider with its own key. It is also
+  where a user says that the sign-in is kept in the system keyring. So both calls name the store, which makes
+  the sign-in that was checked the one the review uses.
+
+  Read-only. The run has Codex's read-only sandbox and the user's .rules files are ignored, because a rule can
+  let a command run outside the sandbox. Codex may read the whole checkout.
+
+Checked against codex-cli 0.180.0.
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import extreview  # noqa: E402
+
+_TEXT = {"type": "string"}
+
+
+def _object(**properties):
+    """A JSON schema object the way structured output wants it: every property required and no others."""
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+ANSWER = _object(
+    verdict={"type": "string", "enum": ["pass", "fail", "needs-changes"]},
+    summary=_TEXT,
+    findings={"type": "array", "items": _object(
+        severity={"type": "string", "enum": ["high", "medium", "low"]},
+        location=_TEXT, issue=_TEXT, situation=_TEXT)})
+
+
+def subscription_env(env):
+    """`env` without what would replace the stored sign-in. Pure. A ChatGPT sign-in needs no OPENAI_ variable.
+    Besides OPENAI_API_KEY the prefix covers the workload identity ones, which can belong to an API project."""
+    return {name: value for name, value in env.items()
+            if not name.startswith("OPENAI_") and name not in ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")}
+
+
+def _store_option(store):
+    return ["-c", f'cli_auth_credentials_store="{store}"']
+
+
+def find_sign_in(status):
+    """(store, "") with the credential store that holds a ChatGPT sign-in, or (None, reason). `status` returns
+    what `codex login status` prints for a store. Pure given `status`."""
+    api_key = False
+    for store in ("file", "keyring"):
+        said = [line.strip() for line in status(store).splitlines()]
+        if any(line.startswith("Logged in using ChatGPT") for line in said):
+            return store, ""
+        api_key = api_key or any(line.startswith("API key configured") for line in said)
+    if api_key:
+        return None, ("codex is signed in with an API key, which bills metered API credits. Run codex login and "
+                      "sign in with ChatGPT, so the review uses the subscription.")
+    return None, ("codex login status reports no ChatGPT sign-in. Run codex login and sign in with ChatGPT, so "
+                  "the review uses the subscription.")
+
+
+def failure_reason(stdout, stderr):
+    """Why a run failed: the last error among the events on stdout, else the start of stderr. Pure."""
+    reason = ""
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") == "turn.failed":
+            reason = event["error"]["message"]
+        elif event.get("type") == "error":
+            reason = event["message"]
+    return (reason or stderr.strip() or "it gave no reason")[:500]
+
+
+def _run_group(cmd, env, timeout, text):
+    """Run with `text` on stdin. On a timeout everything it started is stopped too: codex from npm is a wrapper
+    and its child would go on using the subscription."""
+    proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace", start_new_session=True)
+    try:
+        out, err = proc.communicate(text, timeout=timeout)
+    except BaseException:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait()
+        raise
+    return proc.returncode, out, err
+
+
+class Codex(extreview.Reviewer):
+    name = "codex"
+    vendor = "OpenAI"
+    training_setting = "the data controls of the ChatGPT account"
+    default_timeout = 900
+
+    def __init__(self):
+        self.env = subscription_env(os.environ)
+        self.store = None
+
+    def add_arguments(self, ap):
+        ap.add_argument("--model", help="the model to use (default: the one the codex CLI picks)")
+        ap.add_argument("--effort", help="the reasoning effort, for example high (default: the one of the model). "
+                                         "The setting in config.toml does not apply here")
+
+    def limits(self, args):
+        return f"model={args.model or 'default'} effort={args.effort or 'default'} "
+
+    def check(self, program):
+        def status(store):
+            try:
+                proc = subprocess.run([program, "login", "status", *_store_option(store)], env=self.env, text=True,
+                                      capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+            except (OSError, subprocess.TimeoutExpired):
+                return ""
+            return proc.stdout + proc.stderr  # 0.180.0 writes it to stderr
+
+        self.store, reason = find_sign_in(status)
+        return self.store is not None, reason
+
+    def build_prompt(self, spec, diff, usage):
+        return extreview.build_prompt(spec, diff, usage, diff_only=False)
+
+    def ask(self, program, prompt, checkout, args):
+        with tempfile.TemporaryDirectory(prefix="codex-review-") as tmp:
+            schema, answer = os.path.join(tmp, "schema.json"), os.path.join(tmp, "answer.json")
+            with open(schema, "w", encoding="utf-8") as fh:
+                json.dump(ANSWER, fh)
+            cmd = [program, "exec", "--cd", checkout, "--sandbox", "read-only", "--ephemeral",
+                   "--ignore-user-config", "--ignore-rules", *_store_option(self.store),
+                   "--web-search", "disabled", "--json", "--output-schema", schema, "-o", answer]
+            for flag, value in (("--model", args.model), ("--effort", args.effort)):
+                if value:
+                    cmd += [flag, value]
+            try:
+                code, out, err = _run_group([*cmd, "-"], self.env, args.timeout, prompt)
+            except subprocess.TimeoutExpired:
+                return "inconclusive", f"codex timed out after {args.timeout}s", ""
+            if code != 0:
+                return "inconclusive", f"codex exited {code}: {failure_reason(out, err)}", ""
+            try:
+                with open(answer, encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+            except FileNotFoundError:
+                text = ""
+        verdict, summary, findings = extreview.parse_verdict(text)
+        if verdict == "inconclusive":
+            return verdict, summary or "codex gave no answer with a verdict", findings
+        # The Review keeps the first 4000 characters, so the lead gets every finding in full here.
+        for finding in json.loads(findings or "[]"):
+            print(f"- [{finding['severity']}] {finding['location']}: {finding['issue']}\n"
+                  f"  Situation: {finding['situation']}")
+        return verdict, summary, findings
+
+
+def main(argv=None):
+    return extreview.main(Codex(), argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

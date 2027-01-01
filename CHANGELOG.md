@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Codex is the default outside reviewer. The new command `scripts/external-review` runs it on your ChatGPT subscription and sends the diff to OpenAI. An API key in the environment is not passed on.
+- If you use Grok, set `CRAFTLINE_EXTERNAL_REVIEWER=grok` or pass `--reviewer grok`. The diff then goes to xAI. A reviewer that is missing or signed out is reported and never replaced by the other one. `scripts/grok-review` works as before.
+- Added lines in documentation no longer count towards the 150 that require an outside review. Documentation is every `.md`, `.rst`, `.txt` and `.adoc` file except `requirements*.txt` and `CMakeLists.txt`. That includes the Markdown of commands and skills. `--high-risk` still requires the review.
+
 ## 0.3.2
 
 - The commands name the neoize commands as Claude Code registers them, for example `/neoize:neoize-refresh`. They said `/neoize:refresh`, which Claude Code does not know. `/craftline:create-content` names `/craftline:init-stream` with its prefix.

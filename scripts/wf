@@ -603,9 +603,9 @@ def cmd_done(args):
         diff_text = fh.read()
     diff_findings = wfgate.scan_diff(diff_text)
 
-    # A bigger task (flagged high-risk, or a diff over the threshold) must carry a current external second
-    # opinion, and an external dissent is waivable with --allow-external-dissent. Both are decided by the
-    # pure gate; the CLI only supplies the inputs and records any waiver that is used.
+    # A bigger task (see wfgate.is_bigger_task) must carry a current external second opinion. An external
+    # dissent is waivable with --allow-external-dissent. Both are decided by the pure gate; the CLI only
+    # supplies the inputs and records any waiver that is used.
     high_risk = str(task.get("highRisk", "")).strip().lower() in ("true", "1", "yes")
     bigger = wfgate.is_bigger_task(diff_text, high_risk, args.bigger_threshold)
     allow_ext = getattr(args, "allow_external_dissent", False)
@@ -1233,7 +1233,8 @@ def build_parser():
 
     r = sub.add_parser("review", help="record a review verdict")
     r.add_argument("--task", required=True)
-    r.add_argument("--reviewer", required=True, help="reviewing model id, or grok")
+    r.add_argument("--reviewer", required=True,
+                   help="reviewing model id, or codex or grok for an external reviewer")
     r.add_argument("--verdict", required=True, choices=["pass", "fail", "needs-changes", "inconclusive"],
                    help="inconclusive records an external reviewer that refused or returned an "
                         "unparseable reply: it is not a pass and not a dissent, but it is a recorded "
@@ -1338,9 +1339,9 @@ def build_parser():
                          "dissenting verdicts and the waiver reason are recorded as Evidence on the task.")
     dn.add_argument("--bigger-threshold", dest="bigger_threshold", type=int,
                     default=wfgate.DEFAULT_BIGGER_TASK_LINES,
-                    help=f"added-line count above which a task counts as bigger and needs a current "
-                         f"external review (default {wfgate.DEFAULT_BIGGER_TASK_LINES}; a high-risk task "
-                         f"is always bigger)")
+                    help=f"added lines above which a task counts as bigger and needs a current external "
+                         f"review, documentation (.md, .rst, .txt, .adoc) not counted (default "
+                         f"{wfgate.DEFAULT_BIGGER_TASK_LINES}; a high-risk task is always bigger)")
     dn.add_argument("--allow-stale-merge", dest="allow_stale_merge", action="store_true",
                     help="waive the fresh-merge-check requirement for this task (needs --reason). A "
                          "non-empty diff normally needs a recorded merge-check that passed against current "

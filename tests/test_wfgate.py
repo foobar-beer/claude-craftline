@@ -485,7 +485,7 @@ class TestReviewerFamily(unittest.TestCase):
             self.assertFalse(wfgate.is_external_reviewer(name), name)
 
     def test_external_names(self):
-        for name in ("grok", "grok-2", "gemini", "gemini-2.5-pro", "gpt-5", "", None):
+        for name in ("codex", "grok", "grok-2", "gemini", "gemini-2.5-pro", "gpt-5", "", None):
             self.assertTrue(wfgate.is_external_reviewer(name), name)
             self.assertFalse(wfgate.is_claude_family(name), name)
 
@@ -608,6 +608,38 @@ class TestBiggerTask(unittest.TestCase):
         self.assertEqual(wfgate.added_line_count(""), 0)
         self.assertEqual(wfgate.added_line_count(None), 0)
 
+    def _file(self, path, added):
+        return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,0 +1,{added} @@\n"
+                + "+line\n" * added)
+
+    def test_documentation_lines_do_not_count_whatever_the_order_of_the_files(self):
+        docs = self._file("docs/DESIGN.md", 200) + self._file("commands/init-stream.md", 200)
+        code = self._file("scripts/wf", 6)
+        self.assertFalse(wfgate.is_bigger_task(docs))
+        for diff in (docs + code, code + docs):
+            self.assertEqual(wfgate.added_line_count(diff), 6)
+            self.assertTrue(wfgate.is_bigger_task(diff, threshold=5))
+            self.assertFalse(wfgate.is_bigger_task(diff, threshold=6))
+        self.assertTrue(wfgate.is_bigger_task(docs + self._file("lib/a.py", 151)))
+
+    def test_high_risk_requires_the_review_for_documentation_too(self):
+        self.assertTrue(wfgate.is_bigger_task(self._file("README.md", 1), high_risk=True))
+
+    def test_which_files_are_documentation(self):
+        for path in ("README.md", "skills/x/SKILL.md", "a/b.rst", "notes.txt", "guide.adoc", "docs/OLD.MD"):
+            self.assertTrue(wfgate.is_documentation(path), path)
+        for path in ("requirements.txt", "app/requirements-dev.txt", "src/CMakeLists.txt", "a.py", "md", "x.md.py"):
+            self.assertFalse(wfgate.is_documentation(path), path)
+
+    def test_names_as_git_writes_them(self):
+        for written in ('"b/n\\303\\241vod.md"', "b/my notes.md\t"):
+            diff = f"diff --git a/x b/x\n--- /dev/null\n+++ {written}\n@@ -0,0 +1 @@\n+text\n"
+            self.assertEqual(wfgate.added_line_count(diff), 0, written)
+
+    def test_an_added_line_that_looks_like_a_header_does_not_end_the_code(self):
+        diff = self._file("a.py", 2) + "+++ b/fake.md\n+still code\n"
+        self.assertEqual(wfgate.added_line_count(diff), 3)
+
     def test_high_risk_is_always_bigger(self):
         self.assertTrue(wfgate.is_bigger_task("", high_risk=True, threshold=1000))
 
@@ -667,7 +699,9 @@ class TestExternalReviewerGate(unittest.TestCase):
         crit, ev = self._crit()
         rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
         r = wfgate.done_blockers(self._task(), crit, ev, rev, bigger_task=True)
-        self.assertTrue(any("external review is required" in x for x in r))
+        [reason] = [x for x in r if "external review is required" in x]
+        self.assertIn("scripts/external-review", reason)
+        self.assertNotIn("grok", reason)
 
     def test_small_task_without_external_review_is_fine(self):
         # The same reviews on a small task do not require an external review.

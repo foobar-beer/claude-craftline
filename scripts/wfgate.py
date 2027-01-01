@@ -5,6 +5,8 @@ so it is unit-testable in isolation. wf fetches the task, its criteria, evidence
 graph and calls these functions; the DONE and DEFERRED transitions exist only through here, which is what
 makes "done" a checked state rather than a self-report.
 """
+import fnmatch
+import os
 import re
 from datetime import datetime, timezone
 
@@ -54,23 +56,46 @@ def scan_diff(diff_text, markers=None):
 
 
 # A task big enough to warrant an external second opinion: flagged high-risk, or a diff that adds more
-# than this many lines. The threshold is a default the caller may override.
+# than this many lines outside documentation. The threshold is a default the caller may override.
 DEFAULT_BIGGER_TASK_LINES = 150
+
+# Prose by extension. That includes the Markdown an agent follows, such as commands/*.md and skills/*/SKILL.md.
+# A task that changes one in a risky way is flagged high-risk. The two .txt files here are build input.
+_DOC_EXTENSIONS = (".md", ".rst", ".txt", ".adoc")
+_CODE_TXT = ("requirements*.txt", "cmakelists.txt")
+
+# The command that gets the external review, as a path, because Bash has no variable for the plugin's folder.
+EXTERNAL_REVIEW = os.path.join(os.path.dirname(os.path.realpath(__file__)), "external-review")
+
+
+def is_documentation(path):
+    """Whether the file at `path` is documentation for the size rule. Pure."""
+    name = path.rsplit("/", 1)[-1].lower()
+    return name.endswith(_DOC_EXTENSIONS) and not any(fnmatch.fnmatchcase(name, p) for p in _CODE_TXT)
 
 
 def added_line_count(diff_text):
-    """Number of added lines in a unified diff (lines starting with a single '+', not the '+++' header).
-    Pure."""
+    """Number of added lines outside documentation in a git diff (lines starting with a single '+', not the
+    '+++' header). Lines before any file header count. Pure."""
     n = 0
+    in_header, documentation = True, False
     for line in (diff_text or "").splitlines():
-        if line.startswith("+") and not line.startswith("+++"):
+        if line.startswith("diff --git "):
+            in_header, documentation = True, False
+        elif line.startswith("@@"):
+            in_header = False
+        elif in_header and line.startswith("+++ "):
+            # git quotes a name with special characters and ends one that has a space with a tab
+            documentation = is_documentation(line[4:].strip().strip('"'))
+        elif line.startswith("+") and not line.startswith("+++") and not documentation:
             n += 1
     return n
 
 
 def is_bigger_task(diff_text, high_risk=False, threshold=DEFAULT_BIGGER_TASK_LINES):
     """Whether a task needs an external second opinion: it is flagged high-risk, or its diff adds more
-    than `threshold` lines. Pure, so the gate stays testable and the CLI only supplies the inputs."""
+    than `threshold` lines outside documentation. Pure, so the gate stays testable and the CLI only supplies
+    the inputs."""
     return bool(high_risk) or added_line_count(diff_text) > threshold
 
 
@@ -198,7 +223,7 @@ def age_hours(iso, now=None):
 
 # Reviewer families. The cross-model DONE pass must come from a Claude-family reviewer on a different
 # model than the implementer. Any reviewer whose name carries none of these tokens is treated as an
-# external second opinion (Grok today, another vendor tomorrow): it is recorded and surfaced, but it
+# external second opinion (Codex or Grok today): it is recorded and surfaced, but it
 # never satisfies the cross-model pass. Reviewer names are model ids, so an allowlist of family tokens
 # is stable where a denylist of external vendors would rot.
 CLAUDE_FAMILY_TOKENS = ("claude", "opus", "sonnet", "haiku", "fable")
@@ -308,7 +333,7 @@ def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_e
     [{verdict, reviewer, implementerModel}]. The caller runs the diff scan and the tests and records their
     outcome as evidence rows before calling this, so the function itself stays pure.
 
-    bigger_task: when True (diff over the threshold or a high-risk task) a current external review must
+    bigger_task: when True (see is_bigger_task) a current external review must
     exist before DONE, so the second-opinion step cannot be silently skipped. allow_external_dissent:
     when True an external reviewer's dissent is waived (the caller records the waiver and findings as
     Evidence). Neither affects the Claude-family cross-model pass, which is always required."""
@@ -378,15 +403,15 @@ def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_e
             reasons.append(f"reviewer '{r.get('reviewer')}' last returned {r.get('verdict')}, which is "
                            f"unresolved; it must be superseded by a later pass from that reviewer")
 
-    # External second opinion (Grok today, another vendor later). On a bigger task a current external
+    # External second opinion (Codex or Grok). On a bigger task a current external
     # review must exist at all, so the step cannot be silently skipped; an inconclusive result satisfies
     # that, since the attempt was made and recorded. An external dissent (fail or needs-changes) does not
     # hard block, but it is never ignored: DONE refuses until it is addressed or waived.
     ext_latest = [r for r in latest.values() if is_external_reviewer(r.get("reviewer"))]
     if bigger_task and not ext_latest:
-        reasons.append("this is a bigger task (diff over the threshold or flagged high-risk), so a current "
-                       "external review is required before DONE (run grok-review); an inconclusive result "
-                       "also satisfies this")
+        reasons.append("this is a bigger task (more added lines outside documentation than the threshold, or "
+                       "flagged high-risk), so a current external review is required before DONE. Run "
+                       f"{EXTERNAL_REVIEW}. An inconclusive result also satisfies this")
     ext_dissent = [r for r in ext_latest if r.get("verdict") in ("fail", "needs-changes")]
     if ext_dissent and not allow_external_dissent:
         worst = ext_dissent[0]

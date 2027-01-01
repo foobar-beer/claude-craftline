@@ -85,10 +85,25 @@ For each task, in order:
    and the diff. It records `wf review --verdict pass|fail|needs-changes` on its own model. Check
    each finding against the usage before you act on it (see below). The ones that hold go back to the
    implementer; do not argue them away.
-3. **External second opinion**, only on a bigger task (diff over the threshold) or a `--high-risk` one:
-   run the external reviewer (`scripts/grok-review` ships as the default adapter). Pass it the usage text
-   with `--usage-file`. It records an external Review. Its findings get the same check. An external
-   dissent holds the gate until it is addressed or waived with a reason.
+3. **External second opinion**, only on a bigger task or a `--high-risk` one. A task is bigger when its diff
+   adds more than 150 lines outside documentation. Files ending in `.md`, `.rst`, `.txt` or `.adoc` are
+   documentation, except `requirements*.txt` and `CMakeLists.txt`. That includes `commands/*.md` and
+   `skills/*/SKILL.md`, so flag a task that changes them in a risky way `--high-risk`. Run it in the
+   background, because it can take longer than a Bash call may:
+   ```bash
+   "${CLAUDE_PLUGIN_ROOT}/scripts/external-review" \
+     --task <task-id> --repo <repo> --head <branch> \
+     --base "$(git -C <repo> merge-base origin/main <branch>)" \
+     --spec-file <spec> --usage-file <usage>
+   ```
+   The diff, the spec and the usage text go to OpenAI, or to xAI when the owner chose Grok. Add `--private`
+   for a private repository. The command records an external Review. Its findings get the same check. An
+   external dissent holds the gate until it is addressed or waived with a reason.
+
+   Codex is the default reviewer. The owner chooses Grok with `CRAFTLINE_EXTERNAL_REVIEWER=grok` or
+   `--reviewer grok`. When the chosen one is missing or signed out the command says so and sends nothing.
+   Tell the owner then. Do not switch to the other reviewer yourself, because that sends the code to another
+   company.
 4. **Gate.** You run it. Every task with a diff needs the merge check first, also when only docs changed. It
    tests the branch merged into the current `origin/main` and has to be repeated when either of them gets a
    new commit. Then produce the task's diff and hand it in:
