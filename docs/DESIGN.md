@@ -25,7 +25,7 @@ deterministic. So the fix is process and enforcement, never a change of model.
 
 The unit of work is a **Stream**: one coherent body of work such as a feature, an epic or a migration.
 One disposable **lead** session runs a stream. The lead's state lives in the graph, so it can be killed
-and restarted at any time with no loss; re-running `/init-stream` on the same stream resumes it.
+and restarted at any time with no loss; re-running `/craftline:init-stream` on the same stream resumes it.
 
 The lead decomposes a stream into subagents (graph researcher, implementer, reviewer, test runner, docs)
 at nesting depth 1. It does not build the code itself. Long-lived peer sessions are reserved for
@@ -55,7 +55,9 @@ For each task in a stream, in order:
    checks each finding against the usage before it goes back to the implementer.
 4. **External second opinion**, on a bigger or high-risk task only: an outside-family reviewer records an
    independent Review. It never substitutes for the cross-model pass and is never silently skipped.
-5. **Gate.** The lead runs `wf done`. It refuses unless every requirement is met and writes nothing on a
+5. **Merge check.** For every task with a diff the lead runs `wf merge-check`. It tests the branch
+   merged into the current `origin/main` and records the result on the task.
+6. **Gate.** The lead runs `wf done`. It refuses unless every requirement is met and writes nothing on a
    refusal.
 
 ## 3. The DONE gate
@@ -64,7 +66,8 @@ DONE is reachable only through `wf done <task>`. It refuses unless:
 
 - every acceptance criterion has satisfying Evidence,
 - the diff scan is clean (no provisional-work markers in the added lines),
-- the tests pass,
+- a task with a diff, docs included, has a merge check that passed against `origin/main` as of the last fetch
+  and the current commit of its branch,
 - a Review with verdict pass exists from a model different from the implementer.
 
 On a bigger or high-risk task it also requires a current external review to exist. The implementer records
@@ -73,10 +76,20 @@ guarantee cannot be faked by a reviewer misreporting who implemented the task. E
 their latest verdict, so a pass superseded by a later fail does not count. Any failure writes nothing and
 lists every unmet requirement.
 
+The merge check exists because two branches can each be green and still break main together. A pass is bound
+to the two commits it tested, so a new commit on either side makes it stale. `wf done` only compares the
+commits. It never fetches, never merges and never runs the tests itself. `--base` and `--repo` choose another
+target branch and another checkout.
+
+The gate takes the diff, the base and the checkout from the lead (`--diff-file`, `--base`, `--repo`). It keeps
+a hurried lead from skipping a step by accident. It is no protection against a lead who wants to get around it.
+
 The diff floor is waivable for one task with `wf done --allow-markers --reason`. An external dissent is
-waivable with `wf done --allow-external-dissent --reason`; each waiver is recorded as Evidence and leaves
-every other requirement in force. DEFERRED is reachable only through `wf defer`, which refuses unless a
-resolved Escalation approved by the owner exists. No agent, the lead included, can self-approve a deferral.
+waivable with `wf done --allow-external-dissent --reason` and a missing or stale merge check with
+`wf done --allow-stale-merge --reason`; each waiver is recorded as Evidence and leaves every other requirement
+in force. DEFERRED is reachable only through `wf defer`, which refuses unless a resolved Escalation approved by
+the owner exists. The owner's name there is `NEOIZE_APPROVER`, else `approver` in `.neoize/project.json`, else
+`owner`. No agent, the lead included, can self-approve a deferral.
 
 ## 4. Hooks and gates
 
@@ -85,14 +98,22 @@ Craftline ships the enforcement that makes the rules deterministic rather than a
 | Hook | Event | Enforces |
 | --- | --- | --- |
 | standing-rules injector | SessionStart | Re-inject the standing rules so they survive compaction |
+| open tasks | SessionStart | Show the open tasks, the open escalations and the drift to a new session |
+| stop reminder | Stop | Hold the session once when a task is still IN_PROGRESS and name the honest exits |
+| compaction checkpoint | PreCompact | Count the compaction and tell the summary to keep the rules and the active tasks |
 | completion gate | SubagentStop (implementer) | Block the implementer from stopping while a task is IN_PROGRESS; name the honest exits |
 | no-push-to-main | PreToolUse (Bash) | Ask for confirmation before a direct push to `main` or `master` |
 | no-direct-workstate-write | PreToolUse (Bash) | Refuse direct Cypher that mutates work-state labels; the `wf` CLI is the only path |
-| forbidden-commands | PreToolUse (Bash) | Refuse a fixed set of commands that destroy a machine |
+| forbidden-commands | PreToolUse (Bash) | Refuse a fixed set of commands that destroy a machine. The list is in the script and cannot be configured |
 | protected-paths | PreToolUse (Write/Edit) | Ask for confirmation before a write to a secret or key file |
 
-Every hook is fast, idempotent and logged. Each fails with a loud specific message that names the hook,
-the rule and the reason. A hook never blocks silently and never passes silently.
+Every guard is fast and idempotent. When it refuses or asks, the message says what it found, why that is a
+problem and what to do about it. It does not name the hook. Only a guard that crashes names itself, on stderr.
+It then lets the action through.
+
+The open tasks, the stop reminder and the compaction checkpoint read the graph. When neoize or the graph does
+not answer they say nothing about tasks and never hold up the session. They read the shared graph, so they
+stay silent for a project that runs a graph of its own.
 
 The completion gate degrades gracefully: a Stop or SubagentStop hook cannot hard-block forever (the runtime
 caps consecutive continuations), so the real wall is the `wf` CLI refusing the DONE transition. DONE stays
@@ -145,7 +166,8 @@ operator's informed call, configured once, not a per-task gate.
 ## 7. The boundary: craftline, neoize, plainvoice
 
 - **neoize** owns the knowledge graph, the MCP read server, the lesson-surfacing hook and `neoize api`, the
-  interface other plugins use. Craftline depends on it.
+  interface other plugins use. It starts the graph and decides the product and the connection. It knows nothing
+  about the DONE gate. When it reloads the code graph it keeps craftline's records. Craftline depends on it.
 - **craftline** owns the operating model: the work-state records, the `wf` CLI with its gate and its MCP
   tools, the lead and its subagent roster, the session commands, the standing-rules injection and the
   engineering guard hooks.
@@ -154,3 +176,12 @@ operator's informed call, configured once, not a per-task gate.
 
 The dependency runs one way. Craftline needs neoize. Craftline's content path needs plainvoice. Its core
 (the gate, the loop, the agents, the engineering hooks) does not.
+
+Craftline opens no connection to Neo4j of its own. Every query goes through `neoize api`. In the Bash tool that
+command is on PATH. Hooks and MCP servers find it through `~/.neoize/run/location.json`, which neoize writes at
+session start. The contract is in the README of neoize under "For other plugins".
+
+Up to neoize 0.17 the task records, `wf` and three of the hooks above were part of neoize. They moved here with
+craftline 0.3.0 and neoize 0.18.0. The records kept their place and their shape in the graph, so an update needs
+no migration. The manifest asks for neoize 0.18.0 or newer and Claude Code does not load craftline with an older
+one. The commands for the update are in the README under "Updating from 0.2".

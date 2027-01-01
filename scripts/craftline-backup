@@ -6,10 +6,11 @@ one-command rollback. This writes a self-contained, timestamped snapshot and cha
 machine: it only reads and copies. It does NOT push (unlike `wf backup`), so running it has no outward
 effect.
 
-What the graph actually is matters here. The Neo4j container is a rebuildable projection: the authoritative
-work-state lives as JSON under ~/.neoize, the lessons and structure are authored files in the plugin and
-dev-toolbox repos, and the shared layer lives under ~/.neoize too. So the graph is backed up by snapshotting
-those source files (after refreshing the work-state export), not by dumping the database.
+What the graph actually is matters here. Lessons and structure are authored files in the plugin and dev-toolbox
+repos and the shared layer lives under ~/.neoize, so those can be loaded again. The work-state lives only in the
+graph. What is captured is its JSON exports under ~/.neoize/workstate, as old as the last export. --refresh
+exports again first, but only the products that already have a file there. Run `wf export` once for every other
+product with tasks.
 
 Captured, each into its own subdirectory of the snapshot:
   neoize-home/     a copy of ~/.neoize (work-state JSON + shared layer), its .git omitted

@@ -6,9 +6,9 @@ after compaction has no way to know what is open unless it is told. This emits t
 any open escalations and the drift count through hookSpecificOutput.additionalContext, so the session starts
 already aware of the work in flight and can resume a task's full context with `wf pack <id>`.
 
-Fails open by design: no neoize (on the very first session it may not have published its place yet), no
-graph, a slow query or an empty board injects nothing and never blocks the session. It reads the global
-server, scoped to this product.
+Fails open by design: no neoize, no graph or an empty board injects nothing and never blocks the session.
+When only the first queries got an answer, it shows those and names the rest as not checked. It reads the
+global server, scoped to this product.
 """
 import json
 import os
@@ -24,27 +24,35 @@ def work_state():
     """The text for the session, or an empty string when nothing is open."""
     import graph
     import wfdrift
-    answer = graph.ask(
+    graph.wait_for_neoize(5)
+    answer = graph.ask_some(
         "MATCH (t:Task) WHERE t.product IN $products AND NOT t.state IN ['DONE','DEFERRED','CANCELLED'] "
         "RETURN t.state AS state, t.id AS id, coalesce(t.ytIssue,'') AS yt, t.title AS title "
         "ORDER BY t.state",
         f"MATCH (e:Escalation) WHERE e.product IN $products AND {wfdrift.OPEN_ESCALATION} "
         "RETURN count(*) AS n",
-        *wfdrift.QUERIES, server="global", timeout=14)
-    tasks, [escalations], *drift = answer["results"]
-    if not tasks:
+        *wfdrift.QUERIES, server="global", timeout=11)
+    results = answer["results"]  # one per query, fewer when the graph failed or was too slow
+    if not results or not results[0]:
         return ""
+    tasks, escalations, drift = results[0], results[1:2], results[2:]
     lines = [f"Work state for product '{answer['product']}' ({len(tasks)} open task(s)):"]
     for r in tasks[:25]:
         yt = f" [{r['yt']}]" if r["yt"] else ""
         lines.append(f"  {r['state']:<12} {r['id']}{yt}  {r['title']}")
     if len(tasks) > 25:
         lines.append(f"  ... and {len(tasks) - 25} more")
-    if escalations["n"]:
-        lines.append(f"  open escalations needing a decision: {escalations['n']}")
-    slipped = wfdrift.summary(wfdrift.findings(drift, answer["project"]))
-    if slipped:
+    unchecked = []
+    if not escalations:
+        unchecked.append("escalations")
+    elif escalations[0][0]["n"]:
+        lines.append(f"  open escalations needing a decision: {escalations[0][0]['n']}")
+    if len(drift) < len(wfdrift.QUERIES):
+        unchecked.append("drift")
+    elif slipped := wfdrift.summary(wfdrift.findings(drift, answer["project"])):
         lines.append(f"  {slipped}")
+    if unchecked:
+        lines.append(f"  not checked, the graph did not answer: {' and '.join(unchecked)} (run: wf status)")
     lines.append("Resume a task's full context (criteria, evidence, reviews) with: wf pack <id>")
     return "\n".join(lines)
 

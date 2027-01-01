@@ -101,7 +101,7 @@ class TestImport(BackupCase):
         self.neoize.plan(fails_at=0, error={"code": "query_failed", "message": "boom", "may_have_run": False})
         proc = self.wf("import")
         self.assertEqual((proc.returncode, proc.stdout), (1, ""))
-        self.assertIn("import stopped, so not every record is back: boom", proc.stderr)
+        self.assertIn("import stopped, so not every record is back: boom. It is safe to run", proc.stderr)
 
     def test_many_records_go_out_in_parts_a_command_line_can_hold(self):
         many = [{"id": f"e{i}", "product": "probe", "ref": "\u017e" * 1000} for i in range(200)]
