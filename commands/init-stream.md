@@ -133,8 +133,8 @@ The gate still reads the recorded verdict, so clear one that rests only on findi
 
 - **The reviewer agent.** Tell it which findings do not hold and why, then ask once for a new verdict on the
   same diff. Never record one yourself. If it still does not pass, escalate to the owner with the findings.
-- **The external reviewer.** Close the task with `--allow-external-dissent --reason` and name each finding you
-  set aside and why. This is what that waiver is for.
+- **The external reviewer.** Add `--allow-external-dissent --reason "<why>"` to the `wf done` command above and
+  name each finding you set aside and why. This is what that waiver is for.
 
 After that the review is over. Do not start another round to look for more.
 
