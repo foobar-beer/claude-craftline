@@ -225,6 +225,8 @@ class TestDirectWriteGuard(HookCase):
                                                "params": {"id": "create-set-delete", "q": "delete t"}}]})
             + "' | neoize api",
             'neoize query "MERGE (l:Lesson {id:1}) SET l.text=\'about :Task nodes\'"',
+            'neoize query "MERGE (l:Lesson {id:1}) SET l.n=1"; grep -E \'Error|Task\' log.txt',
+            'neoize query "MERGE (l:Lesson {id:1}) SET l.text=\'a table (compact) |Task|Review|\'"',
         ))
 
     def test_index_and_constraint_work_on_a_task_label_passes(self):
@@ -254,6 +256,7 @@ class TestDirectWriteGuard(HookCase):
             "MATCH (t:Task) DELETE t RETURN 1", "MATCH (t:Task) REMOVE t.state", "MATCH (t:Task) REMOVE t:Task",
             "MATCH (t:Task) WITH collect(t) AS ts FOREACH (x IN ts | SET x.state='DONE')",
             "MATCH (t:Task) CALL { WITH t DELETE t }", "MATCH (n:Lesson|Task) SET n.x=1",
+            "MATCH (n:`Lesson`|`Task`) SET n.x=1",
         )
         def request(query):
             return json.dumps({"interface": 1, "queries": [{"query": query}]})

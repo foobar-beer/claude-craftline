@@ -9,8 +9,9 @@ clause aimed at a work-state label and points back at the CLI.
 
 It only inspects the agent's own Bash commands. `wf` reaches the database through its own subprocess,
 which this hook never sees, so the legitimate path is untouched. A read is allowed and so are schema
-operations (CREATE CONSTRAINT / INDEX, as `wf migrate` makes). A write clause counts by its Cypher shape
-outside quoted values, so `set -e` or a word in an id does not turn a read into a write.
+operations (CREATE CONSTRAINT / INDEX, as `wf migrate` makes). A write clause counts by its Cypher shape, so
+`set -e` is none. The text of a quoted value is ignored when the value stands after a sign or word such as
+`:`, `=` or CONTAINS and has no parentheses. All other text in the command is checked.
 
 Reads the PreToolUse payload on stdin, writes a permission decision on stdout. On an unexpected internal
 error it fails open through run_guard, which names the hook on stderr rather than passing in silence.
@@ -73,7 +74,7 @@ def main():
     if not WRITE_CLAUSE.search(cmd):
         allow()  # a read is fine and so is constraint or index work
     import wfschema  # here, because only a command that gets this far needs the labels
-    m = re.search(r'[:|]\\?`?(' + '|'.join(wfschema.labels()) + r')\b', cmd)
+    m = re.search(rf':(?:{NAME}\|)*\\?`?(' + '|'.join(wfschema.labels()) + r')\b', cmd)
     if not m:
         allow()
 
