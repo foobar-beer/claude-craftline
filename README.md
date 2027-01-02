@@ -112,8 +112,14 @@ A pass counts only while `origin/main` and the branch stay where they were. Afte
 them run it again. `wf done` does not fetch. It compares with `origin/main` as of the last fetch, so run
 `git fetch origin` before it.
 
-If a check makes no sense for a task, `wf done --allow-stale-merge --reason "<why>"` skips it and records the
-reason. A task with an empty diff needs none.
+If a check makes no sense for a task, skip it. The reason is recorded:
+
+```
+wf done <id> --diff-file <file> \
+  --allow-stale-merge --reason "<why>"
+```
+
+A task with an empty diff needs none.
 
 Both commands use the repository in the folder that holds `.neoize`, wherever you run them. When your
 repositories lie below that folder, name the one you mean with `--repo`. When the branch you merge into is
@@ -165,7 +171,12 @@ up, ChatGPT can go on with credits you bought for that account. Without them the
 The review runs in a throwaway checkout and records `pass`, `fail`, `needs-changes` or `inconclusive`. The last
 one means that no verdict came back, for example after a timeout. It satisfies the gate but it is not a pass. It
 does not clear an earlier `fail` or `needs-changes` of the same reviewer. That one holds the gate until the
-reviewer passes the change or you waive it with `wf done --allow-external-dissent --reason`.
+reviewer passes the change or you waive it:
+
+```
+wf done <id> --diff-file <file> \
+  --allow-external-dissent --reason "<why>"
+```
 
 You can stop a review with Ctrl-C or by ending its task. Codex or Grok stops with it, the checkout is removed
 and nothing is recorded. Only `kill -9` prevents the cleanup.

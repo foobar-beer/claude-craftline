@@ -84,10 +84,16 @@ target branch and another checkout.
 The gate takes the diff, the base and the checkout from the lead (`--diff-file`, `--base`, `--repo`). It keeps
 a hurried lead from skipping a step by accident. It is no protection against a lead who wants to get around it.
 
-The diff floor is waivable for one task with `wf done --allow-markers --reason`. An external dissent is
-waivable with `wf done --allow-external-dissent --reason` and a missing or stale merge check with
-`wf done --allow-stale-merge --reason`; each waiver is recorded as Evidence and leaves every other requirement
-in force. DEFERRED is reachable only through `wf defer`, which refuses unless a resolved Escalation approved by
+Three requirements are waivable for one task, each with its own flag and a reason:
+
+```
+wf done <id> --diff-file <file> \
+  --allow-stale-merge --reason "<why>"
+```
+
+`--allow-stale-merge` waives a missing or stale merge check, `--allow-external-dissent` an external dissent and
+`--allow-markers` the diff floor. Each waiver is recorded as Evidence and leaves every other requirement in
+force. DEFERRED is reachable only through `wf defer`, which refuses unless a resolved Escalation approved by
 the owner exists. The owner's name there is `NEOIZE_APPROVER`, else `approver` in `.neoize/project.json`, else
 `owner`. No agent, the lead included, can self-approve a deferral.
 
