@@ -8,8 +8,9 @@ api`, `cypher-shell`, `docker exec ... cypher-shell`) would walk straight past t
 clause aimed at a work-state label and points back at the CLI.
 
 It only inspects the agent's own Bash commands. `wf` reaches the database through its own subprocess,
-which this hook never sees, so the legitimate path is untouched. Schema operations (CREATE CONSTRAINT /
-INDEX, as `wf migrate` makes) are allowed, and a read is allowed: only a mutation is blocked.
+which this hook never sees, so the legitimate path is untouched. A read is allowed and so are schema
+operations (CREATE CONSTRAINT / INDEX, as `wf migrate` makes). A write clause counts by its Cypher shape
+outside quoted values, so `set -e` or a word in an id does not turn a read into a write.
 
 Reads the PreToolUse payload on stdin, writes a permission decision on stdout. On an unexpected internal
 error it fails open through run_guard, which names the hook on stderr rather than passing in silence.
@@ -25,8 +26,26 @@ import hookutil  # noqa: E402
 
 # A command that runs Cypher against the graph outside wf.
 CYPHER_INVOCATION = (r'\bneoize\s+query\b', r'\bneoize["\']?\s+api\b', r'\bcypher-shell\b')
-WRITE_CLAUSE = re.compile(r'\b(MERGE|CREATE|SET|DELETE|REMOVE|DETACH\s+DELETE)\b', re.I)
-SCHEMA_OP = re.compile(r'\b(CONSTRAINT|INDEX)\b', re.I)
+# A quoted value such as the id in {id:'wfb-neoize-remove'}, known by what stands before it. It is emptied
+# before the check, so its text never counts. A run with a parenthesis stays, because it can be a whole query.
+VALUE = re.compile(r"""([=~<>:(\[,+]|\b(?:CONTAINS|WITH|THEN|ELSE|RETURN))\s*"""
+                   r"""('\\''|'"'"'|\\*["'])(?:(?!\2)(?:\\.|[^()\\]))*\2""", re.I | re.S)
+
+# The write clauses by their Cypher shape, so `set -e` or CREATE INDEX is none. GAP also takes the literal \n
+# of a JSON request.
+GAP = r'(?:\s|\\[nrt\s])'
+NAME = r'(?:\\?`[^`]+`|[^\W\d]\w*\b)'
+TARGET = NAME + r'(?:\.' + NAME + r'|\[[^\]]*\])*'
+LABEL = r':[\w`$\\]'
+NEXT_CLAUSE = (r'(?:RETURN|WITH|SET|REMOVE|DELETE|DETACH|CREATE|MERGE|MATCH|OPTIONAL|CALL|FOREACH|UNWIND|UNION'
+               r'|FINISH)\b')
+WRITE_CLAUSE = re.compile(
+    r'(?:(?<![\w.-])|(?<=\\[nrt]))(?:'
+    rf'(?:CREATE|MERGE){GAP}*(?:{NAME}{GAP}*={GAP}*)?\('
+    rf'|SET{GAP}+{TARGET}{GAP}*(?:\+?=|{LABEL})'
+    rf'|REMOVE{GAP}+{NAME}(?:\.{NAME}|\[|{GAP}*{LABEL})'
+    rf'|DELETE{GAP}+{TARGET}[ \t]*(?:$|[\n\\,;)}}\]"\'|]|//|{NEXT_CLAUSE})'
+    r')', re.I)
 
 
 def allow():
@@ -50,12 +69,11 @@ def main():
     cmd = (payload.get('tool_input') or {}).get('command') or ''
     if not any(re.search(p, cmd, re.I) for p in CYPHER_INVOCATION):
         allow()
-    if SCHEMA_OP.search(cmd):
-        allow()  # constraint / index work, as wf migrate does, is not a data write
+    cmd = VALUE.sub(r"\1 ''", cmd)
     if not WRITE_CLAUSE.search(cmd):
-        allow()  # a read is fine
+        allow()  # a read is fine and so is constraint or index work
     import wfschema  # here, because only a command that gets this far needs the labels
-    m = re.search(r':(' + '|'.join(wfschema.labels()) + r')\b', cmd)
+    m = re.search(r'[:|]\\?`?(' + '|'.join(wfschema.labels()) + r')\b', cmd)
     if not m:
         allow()
 

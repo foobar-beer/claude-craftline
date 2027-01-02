@@ -205,6 +205,68 @@ class TestDirectWriteGuard(HookCase):
                         'neoize query "CREATE CONSTRAINT x FOR (n:Task) REQUIRE n.id IS UNIQUE"', "wf done t1"):
             self.assertEqual(self.decide(command), "allow", command)
 
+    def check(self, decision, commands):
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command), decision)
+
+    def test_a_read_passes_whatever_words_stand_around_it(self):
+        self.check("allow", (
+            'set -e; neoize query "MATCH (t:Task) RETURN t.id"',
+            "set -euo pipefail\nneoize query \"MATCH (t:Task {id:'wfb-neoize-remove'}) RETURN t\"",
+            "neoize query \"MATCH (t:Task) WHERE t.title CONTAINS 'delete it' RETURN t\"",
+            "neoize query \"MATCH (t:Task) WHERE t.id IN ['a', 'set t.state=1'] RETURN t\"",
+            "neoize query 'MATCH (t:Task {title:\"remove t.state\"}) RETURN t'",
+            "neoize query 'MATCH (t:Task {title:'\\''delete t'\\''}) RETURN t'",
+            "neoize query \"MATCH (t:Task) RETURN t.created, t.set AS x\" | python3 -c 'print(set(x))'",
+            'git worktree remove /tmp/wt; git branch --delete old; neoize query "MATCH (t:Task) RETURN t"',
+            'curl -X DELETE http://localhost/x; neoize query "MATCH (t:Task) RETURN t"',
+            "echo '" + json.dumps({"queries": [{"query": "MATCH (t:Task {id:$id})\nRETURN t",
+                                               "params": {"id": "create-set-delete", "q": "delete t"}}]})
+            + "' | neoize api",
+            'neoize query "MERGE (l:Lesson {id:1}) SET l.text=\'about :Task nodes\'"',
+        ))
+
+    def test_index_and_constraint_work_on_a_task_label_passes(self):
+        self.check("allow", (
+            'neoize query "CREATE INDEX task_state IF NOT EXISTS FOR (t:Task) ON (t.state)"',
+            'neoize query "create index for (t:Task) on (t.state)"',
+            'neoize query "CREATE CONSTRAINT FOR (t:Task) REQUIRE t.id IS UNIQUE"',
+            'neoize query "DROP INDEX task_state"; neoize query "MATCH (t:Task) RETURN t"',
+        ))
+
+    def test_a_write_next_to_index_or_constraint_is_refused(self):
+        self.check("deny", (
+            "cypher-shell \"CREATE INDEX x FOR (t:Task) ON (t.id); MATCH (t:Task) SET t.state='DONE'\"",
+            "neoize query \"MATCH (t:Task {id:'drop-index'}) SET t.state='DONE'\"",
+            "neoize query \"MATCH (t:Task) SET t.note='constraint'\"",
+        ))
+
+    def test_every_form_of_a_write_is_refused(self):
+        queries = (
+            "MATCH (t:Task {id:'a'}) SET t.state = 'DONE'", "match (t:Task) set t.state='DONE'",
+            "MATCH (t:Task)\nSET\n  t.state = 'DONE'", "MATCH (t:Task) SET t += {state:'DONE'}",
+            "MATCH (t:Task) SET t = $props", "MATCH (t:Task) SET t['state'] = 'DONE'", "MATCH (t) SET t:Task",
+            "MATCH (t) SET t:`Task`", "MATCH (`my t`:`Task`) SET `my t`.`state` = 'DONE'",
+            "MERGE (t:Task {id:'a'}) ON CREATE SET t.state='DONE'", "CREATE (:Task {id:'a'})",
+            "CREATE(t:Task)", "MATCH (a:Task) MERGE p = (a)-[:HAS]->(b)", "MATCH (t:Task) DETACH DELETE t",
+            "MATCH (t:Task)-[r]-() DELETE r, t", "MATCH (t:Task)\nDELETE t\nRETURN count(*)",
+            "MATCH (t:Task) DELETE t RETURN 1", "MATCH (t:Task) REMOVE t.state", "MATCH (t:Task) REMOVE t:Task",
+            "MATCH (t:Task) WITH collect(t) AS ts FOREACH (x IN ts | SET x.state='DONE')",
+            "MATCH (t:Task) CALL { WITH t DELETE t }", "MATCH (n:Lesson|Task) SET n.x=1",
+        )
+        def request(query):
+            return json.dumps({"interface": 1, "queries": [{"query": query}]})
+        for query in queries:
+            self.check("deny", ('neoize query "' + query.replace("`", "\\`") + '"',
+                                "neoize api <<'EOF'\n" + request(query) + "\nEOF"))
+        for query in ("MATCH (t:Task {id:'a'})\nSET t.state='DONE'", "MATCH (t:Task {id:'a'}) DELETE t"):
+            self.check("deny", (
+                f"cypher-shell <<'EOF'\n{query}\nEOF", f'Q="{query}"; neoize query "$Q"',
+                "neoize query '" + query.replace("'", '"') + "'",
+                "neoize query '" + query.replace("'", "'\\''") + "'",
+                'echo "' + request(query).replace('"', '\\"') + '" | neoize api'))
+
 
 if __name__ == "__main__":
     unittest.main()
