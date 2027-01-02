@@ -53,7 +53,7 @@ class TestSessionContext(HookCase):
             "  drift: 1 finding(s) (run: wf drift)",
             "Resume a task's full context (criteria, evidence, reviews) with: wf pack <id>"])
         [call] = self.neoize.calls()
-        self.assertEqual(call["request"]["server"], "global")
+        self.assertEqual(call["request"]["server"], "project")
 
     def test_the_first_session_has_the_list_although_neoize_publishes_later(self):
         # The hooks of two plugins start together. An older neoize on PATH must not be taken instead.
@@ -99,7 +99,7 @@ class TestStopNudge(HookCase):
         proc = self.hook("stop-completion-nudge.py")
         self.assertEqual(proc.returncode, 2)
         self.assertIn("1 task(s) are still IN_PROGRESS: t1 (First)", proc.stderr)
-        self.assertEqual(self.neoize.calls()[0]["request"]["server"], "global")
+        self.assertEqual(self.neoize.calls()[0]["request"]["server"], "project")
         self.assertEqual(self.hook("stop-completion-nudge.py", {"stop_hook_active": True}).returncode, 0)
 
 
@@ -111,7 +111,7 @@ class TestPrecompact(HookCase):
         self.assertEqual(proc.returncode, 0)
         self.assertIn("    IN_REVIEW  t1  First\n", proc.stdout)
         [call] = self.neoize.calls()
-        self.assertEqual(call["request"]["server"], "global")
+        self.assertEqual(call["request"]["server"], "project")
         write = call["request"]["queries"][1]
         self.assertIn("MERGE (s:Session {product:$product, id:$sid})", write["query"])
         self.assertEqual((write["params"]["sid"], write["params"]["trig"]), ("s-1", "auto"))
@@ -131,7 +131,7 @@ class TestImplementerGate(HookCase):
         decision = json.loads(self.hook("implementer-completion-gate.py").stdout)
         self.assertEqual(decision["decision"], "block")
         self.assertIn("IN_PROGRESS: t1  First.", decision["reason"])
-        self.assertEqual(self.neoize.calls()[0]["request"]["server"], "global")
+        self.assertEqual(self.neoize.calls()[0]["request"]["server"], "project")
         self.neoize.plan()
         self.assertEqual(self.hook("implementer-completion-gate.py").stdout, "")
 
@@ -174,7 +174,7 @@ class TestHookLimits(unittest.TestCase):
             with open(os.path.join(_ROOT, "hooks", name), encoding="utf-8") as fh:
                 source = fh.read()
             if name in TASK_HOOKS:
-                timeout = int(source.split('server="global", timeout=')[1].split(")")[0])
+                timeout = int(source.split('server="project", timeout=')[1].split(")")[0])
                 wait = re.search(r"wait_for_neoize\((\d+)\)", source)
                 self.assertLess(timeout * 1.25 + (int(wait[1]) if wait else 0) + 1, limit, name)
         self.assertLessEqual(set(TASK_HOOKS), set(limits))

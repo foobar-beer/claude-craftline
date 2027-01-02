@@ -2,10 +2,10 @@
 """PreCompact hook: checkpoint the work state and steer the summary so the work in flight survives.
 
 Compaction is where the load-bearing context is lost: the standing rules, what task is open, that DONE is
-gated. This hook does two things. It records a Session node (incrementing a compaction counter the drift
-monitor reads), and its stdout becomes the compaction summary instructions, so the summary is told to
-preserve the rules, the active tasks and the gate, verbatim, rather than rounding unfinished work up to
-done.
+gated. This hook does two things. It counts the compaction on a Session node, which `wf export` saves with the
+other records. Its stdout becomes the compaction summary instructions, so the summary is told to preserve the
+rules, the active tasks and the gate, verbatim, rather than rounding unfinished work up to done. It asks the
+server this project uses, the same one `wf` writes to, for the tasks and for the Session node.
 
 Fails open: the summary instructions are always emitted (they are useful with or without the graph), and
 only the Session write and the task list depend on the graph being up. Reads the PreCompact payload
@@ -41,7 +41,7 @@ def main():
              "s.lastCompactAt=$now, s.lastTrigger=$trig, "
              "s.compactCount=toInteger(coalesce(s.compactCount,0))+1",
              {"sid": session_id, "role": os.environ.get("NEOIZE_ROLE") or "unknown", "now": now, "trig": trigger}),
-            server="global", timeout=14)["results"][0]
+            server="project", timeout=14)["results"][0]
     except Exception:
         tasks = []
 

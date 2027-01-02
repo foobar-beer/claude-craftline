@@ -8,7 +8,8 @@ than stopping with work silently unfinished. It fires once per stop sequence (st
 loop) and the 8-continuation cap is the backstop.
 
 A task that is IN_REVIEW counts as handed off, so it does not trigger the nudge. Fails open: no neoize, no
-graph or an empty board lets the stop through. Reads the Stop payload on stdin.
+graph or an empty board lets the stop through. It asks the server this project uses, the same one `wf` writes
+to. Reads the Stop payload on stdin.
 """
 import json
 import os
@@ -33,7 +34,7 @@ def main():
         tasks = graph.ask(
             "MATCH (t:Task) WHERE t.product IN $products AND t.state = 'IN_PROGRESS' "
             "RETURN t.id AS id, t.title AS title",
-            server="global", timeout=14)["results"][0]
+            server="project", timeout=14)["results"][0]
     except Exception:
         sys.exit(0)
 
