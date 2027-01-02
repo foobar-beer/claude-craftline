@@ -159,8 +159,9 @@ cmd_remove() {
     # The core guard. Never remove or dirty the live checkout.
     refuse_if_live "$wt_abs" "$live" "remove"
 
-    # Only remove a path git actually knows as a linked worktree of this repo.
-    if ! git -C "$REPO" worktree list --porcelain | grep -Fxq "worktree $wt_abs"; then
+    # Only remove a path git actually knows as a linked worktree of this repo. Without grep -q, which would
+    # stop at the first match and let pipefail count git's SIGPIPE as "not registered".
+    if ! git -C "$REPO" worktree list --porcelain | grep -Fx "worktree $wt_abs" >/dev/null; then
         die "not a registered worktree of $REPO: $wt_abs"
     fi
 

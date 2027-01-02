@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
+- A project that runs its own graph or names its own container in `.neoize/project.json` now gets the list of open tasks at session start, the stop reminder, the tasks in the compaction summary and the completion gate of the implementer. These hooks asked the shared graph, where such a project has no tasks. Nothing changes for a project on the shared graph.
+- The count of compactions goes to the same graph, so `wf export` and `wf backup` include it.
+- `scripts/impl-worktree.sh remove` no longer says now and then that an existing worktree is not registered.
 - The guard against direct task writes no longer refuses a read because of `set -e` or a word such as `remove` in an id. It looks for the form of a Cypher write clause and ignores the text of values such as `{id:'...'}`, unless the value has parentheses.
 - The same guard refuses a task write also when `INDEX` or `CONSTRAINT` stands elsewhere in the command. Creating an index or a constraint is still allowed.
 - The waiver commands for `wf done` in the README and the design document include the task id and `--diff-file`, so they work as written.

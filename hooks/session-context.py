@@ -7,8 +7,8 @@ any open escalations and the drift count through hookSpecificOutput.additionalCo
 already aware of the work in flight and can resume a task's full context with `wf pack <id>`.
 
 Fails open by design: no neoize, no graph or an empty board injects nothing and never blocks the session.
-When only the first queries got an answer, it shows those and names the rest as not checked. It reads the
-global server, scoped to this product.
+When only the first queries got an answer, it shows those and names the rest as not checked. It asks the
+server this project uses, the same one `wf` writes to, scoped to this product.
 """
 import json
 import os
@@ -31,7 +31,7 @@ def work_state():
         "ORDER BY t.state",
         f"MATCH (e:Escalation) WHERE e.product IN $products AND {wfdrift.OPEN_ESCALATION} "
         "RETURN count(*) AS n",
-        *wfdrift.QUERIES, server="global", timeout=11)
+        *wfdrift.QUERIES, server="project", timeout=11)
     results = answer["results"]  # one per query, fewer when the graph failed or was too slow
     if not results or not results[0]:
         return ""

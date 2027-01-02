@@ -117,9 +117,11 @@ Every guard is fast and idempotent. When it refuses or asks, the message says wh
 problem and what to do about it. It does not name the hook. Only a guard that crashes names itself, on stderr.
 It then lets the action through.
 
-The open tasks, the stop reminder and the compaction checkpoint read the graph. When neoize or the graph does
-not answer they say nothing about tasks and never hold up the session. They read the shared graph, so they
-stay silent for a project that runs a graph of its own.
+The open tasks, the stop reminder, the compaction checkpoint and the completion gate read the graph. When
+neoize or the graph does not answer they say nothing about tasks and never hold up the session. They ask the
+server the project uses, which is the one `wf` writes to. That is the shared graph, unless
+`.neoize/project.json` sets `"mode": "project"` or names its own `"container"`. The checkpoint writes its Session
+node to the same server.
 
 The completion gate degrades gracefully: a Stop or SubagentStop hook cannot hard-block forever (the runtime
 caps consecutive continuations), so the real wall is the `wf` CLI refusing the DONE transition. DONE stays

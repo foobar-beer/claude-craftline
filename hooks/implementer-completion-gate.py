@@ -15,7 +15,8 @@ so it cannot loop past the continuation cap.
 
 Matched in hooks.json to ^craftline:implementer$ on SubagentStop, so it runs only when the
 implementer subagent stops. The task id is not a SubagentStop stdin field, so the hook reads the state
-from the graph: an IN_PROGRESS task for this product is work the implementer has not handed off.
+from the graph: an IN_PROGRESS task for this product is work the implementer has not handed off. It asks the
+server this project uses, the same one `wf` writes to.
 """
 import json
 import os
@@ -32,7 +33,7 @@ def in_progress_tasks():
     try:
         rows = graph.ask("MATCH (t:Task) WHERE t.product IN $products AND t.state='IN_PROGRESS' "
                          "RETURN t.id AS id, coalesce(t.title,'') AS title ORDER BY t.id",
-                         server="global", timeout=7)["results"][0]
+                         server="project", timeout=7)["results"][0]
     except Exception:
         return None
     return [f"{r['id']}  {r['title']}" for r in rows]
