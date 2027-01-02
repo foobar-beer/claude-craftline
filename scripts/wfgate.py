@@ -5,6 +5,8 @@ so it is unit-testable in isolation. wf fetches the task, its criteria, evidence
 graph and calls these functions; the DONE and DEFERRED transitions exist only through here, which is what
 makes "done" a checked state rather than a self-report.
 """
+import fnmatch
+import os
 import re
 from datetime import datetime, timezone
 
@@ -36,17 +38,42 @@ def _marker_re(marker):
     return re.compile(re.escape(marker), re.IGNORECASE)
 
 
+_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def _added_lines(diff_text):
+    """(line number, text without the '+', path of its file) for each added line of a unified diff, from git or
+    from diff -u. Pure. The line counts of each @@ header say where its hunk ends, so an added '++counter;' is an
+    added line and only a '+++' line outside a hunk names a file. Added lines without any header count too, with
+    an empty path."""
+    old = new = 0  # what the current hunk still has
+    path = ""
+    for i, line in enumerate((diff_text or "").split("\n"), start=1):
+        hunk = _HUNK.match(line)
+        if hunk:
+            old, new = (int(count or 1) for count in hunk.groups())
+        elif line.startswith("diff --git "):
+            old = new = 0
+        elif old > 0 or new > 0:
+            old -= line[:1] in ("-", " ")
+            new -= line[:1] in ("+", " ")
+            if line[:1] == "+":
+                yield i, line[1:], path
+        elif line.startswith("+++ "):
+            # git quotes a name with special characters. After a tab comes a date or nothing.
+            path = line[4:].split("\t")[0].strip().strip('"')
+        elif line.startswith("+") and not line.startswith("+++"):
+            yield i, line[1:], path
+
+
 def scan_diff(diff_text, markers=None):
-    """Scan the ADDED lines of a unified diff (lines starting with a single '+', not '+++') for
-    provisional-work markers. Returns a list of (marker, line_index, line_text). Context and removed lines
-    are ignored, so only code the change introduces is judged. Empty list means clean."""
+    """Scan the ADDED lines of a unified diff (see _added_lines) for provisional-work markers. Returns
+    a list of (marker, line_index, line_text). Context and removed lines are ignored, so only code the change
+    introduces is judged. Empty list means clean."""
     markers = markers or DEFAULT_MARKERS
     compiled = [(m, _marker_re(m)) for m in markers]
     findings = []
-    for i, line in enumerate((diff_text or "").splitlines(), start=1):
-        if not line.startswith("+") or line.startswith("+++"):
-            continue
-        added = line[1:]
+    for i, added, _ in _added_lines(diff_text):
         for m, rx in compiled:
             if rx.search(added):
                 findings.append((m, i, added.strip()))
@@ -54,23 +81,33 @@ def scan_diff(diff_text, markers=None):
 
 
 # A task big enough to warrant an external second opinion: flagged high-risk, or a diff that adds more
-# than this many lines. The threshold is a default the caller may override.
+# than this many lines outside documentation. The threshold is a default the caller may override.
 DEFAULT_BIGGER_TASK_LINES = 150
+
+# Prose by extension. That includes the Markdown an agent follows, such as commands/*.md and skills/*/SKILL.md.
+# A task that changes one in a risky way is flagged high-risk. The two .txt files here are build input.
+_DOC_EXTENSIONS = (".md", ".rst", ".txt", ".adoc")
+_CODE_TXT = ("requirements*.txt", "cmakelists.txt")
+
+# The command that gets the external review, as a path, because Bash has no variable for the plugin's folder.
+EXTERNAL_REVIEW = os.path.join(os.path.dirname(os.path.realpath(__file__)), "external-review")
+
+
+def is_documentation(path):
+    """Whether the file at `path` is documentation for the size rule. Pure."""
+    name = path.rsplit("/", 1)[-1].lower()
+    return name.endswith(_DOC_EXTENSIONS) and not any(fnmatch.fnmatchcase(name, p) for p in _CODE_TXT)
 
 
 def added_line_count(diff_text):
-    """Number of added lines in a unified diff (lines starting with a single '+', not the '+++' header).
-    Pure."""
-    n = 0
-    for line in (diff_text or "").splitlines():
-        if line.startswith("+") and not line.startswith("+++"):
-            n += 1
-    return n
+    """Number of added lines outside documentation in a unified diff (see _added_lines). Pure."""
+    return sum(not is_documentation(path) for _, _, path in _added_lines(diff_text))
 
 
 def is_bigger_task(diff_text, high_risk=False, threshold=DEFAULT_BIGGER_TASK_LINES):
     """Whether a task needs an external second opinion: it is flagged high-risk, or its diff adds more
-    than `threshold` lines. Pure, so the gate stays testable and the CLI only supplies the inputs."""
+    than `threshold` lines outside documentation. Pure, so the gate stays testable and the CLI only supplies
+    the inputs."""
     return bool(high_risk) or added_line_count(diff_text) > threshold
 
 
@@ -198,7 +235,7 @@ def age_hours(iso, now=None):
 
 # Reviewer families. The cross-model DONE pass must come from a Claude-family reviewer on a different
 # model than the implementer. Any reviewer whose name carries none of these tokens is treated as an
-# external second opinion (Grok today, another vendor tomorrow): it is recorded and surfaced, but it
+# external second opinion (Codex or Grok today): it is recorded and surfaced, but it
 # never satisfies the cross-model pass. Reviewer names are model ids, so an allowlist of family tokens
 # is stable where a denylist of external vendors would rot.
 CLAUDE_FAMILY_TOKENS = ("claude", "opus", "sonnet", "haiku", "fable")
@@ -265,6 +302,15 @@ def _latest_by_reviewer(reviews):
     return latest
 
 
+def external_verdicts(reviews):
+    """What each external reviewer stands for, as a list of Reviews. Pure. That is the latest verdict, where an
+    inconclusive run does not replace an earlier one, because it says nothing about the change. It counts only for
+    a reviewer that never gave a verdict."""
+    external = [r for r in reviews or [] if is_external_reviewer(r.get("reviewer"))]
+    given = [r for r in external if r.get("verdict") != "inconclusive"]
+    return list({**_latest_by_reviewer(external), **_latest_by_reviewer(given)}.values())
+
+
 def cross_model_passes(task, latest):
     """The passing reviews that satisfy the cross-model guarantee, taken from each reviewer's LATEST
     verdict (the `latest` map from _latest_by_reviewer). A review counts only when it is verdict=pass,
@@ -308,7 +354,7 @@ def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_e
     [{verdict, reviewer, implementerModel}]. The caller runs the diff scan and the tests and records their
     outcome as evidence rows before calling this, so the function itself stays pure.
 
-    bigger_task: when True (diff over the threshold or a high-risk task) a current external review must
+    bigger_task: when True (see is_bigger_task) a current external review must
     exist before DONE, so the second-opinion step cannot be silently skipped. allow_external_dissent:
     when True an external reviewer's dissent is waived (the caller records the waiver and findings as
     Evidence). Neither affects the Claude-family cross-model pass, which is always required."""
@@ -378,22 +424,22 @@ def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_e
             reasons.append(f"reviewer '{r.get('reviewer')}' last returned {r.get('verdict')}, which is "
                            f"unresolved; it must be superseded by a later pass from that reviewer")
 
-    # External second opinion (Grok today, another vendor later). On a bigger task a current external
+    # External second opinion (Codex or Grok). On a bigger task a current external
     # review must exist at all, so the step cannot be silently skipped; an inconclusive result satisfies
     # that, since the attempt was made and recorded. An external dissent (fail or needs-changes) does not
-    # hard block, but it is never ignored: DONE refuses until it is addressed or waived.
-    ext_latest = [r for r in latest.values() if is_external_reviewer(r.get("reviewer"))]
+    # hard block, but it is never ignored: DONE refuses until a later pass of that reviewer or a waiver.
+    ext_latest = external_verdicts(reviews)
     if bigger_task and not ext_latest:
-        reasons.append("this is a bigger task (diff over the threshold or flagged high-risk), so a current "
-                       "external review is required before DONE (run grok-review); an inconclusive result "
-                       "also satisfies this")
+        reasons.append("this is a bigger task (more added lines outside documentation than the threshold, or "
+                       "flagged high-risk), so a current external review is required before DONE. Run "
+                       f"{EXTERNAL_REVIEW}. An inconclusive result also satisfies this")
     ext_dissent = [r for r in ext_latest if r.get("verdict") in ("fail", "needs-changes")]
     if ext_dissent and not allow_external_dissent:
         worst = ext_dissent[0]
         reasons.append(f"external reviewer '{worst.get('reviewer')}' last returned {worst.get('verdict')}; "
                        f"a second opinion dissent does not hard block but is not ignored either, so DONE "
                        f"refuses until it is addressed or waived with wf done --allow-external-dissent "
-                       f"--reason")
+                       f"--reason. An inconclusive run after it does not clear it")
 
     # The cross-model pass is Claude-family only: an external review never satisfies it.
     claude_pass = [r for r in latest.values()
@@ -509,7 +555,8 @@ def drift_findings(tasks, escalations, reviews, approver="owner",
     for tid, rs in by_task.items():
         if task_state.get(tid) in TERMINAL:
             continue
-        latest = _latest_by_reviewer(rs)
+        # An external reviewer stands for the same verdict here as in the gate.
+        latest = {**_latest_by_reviewer(rs), **{r.get("reviewer"): r for r in external_verdicts(rs)}}
         passers = {w for w, r in latest.items() if r.get("verdict") == "pass"}
         against = {w for w, r in latest.items() if r.get("verdict") in ("fail", "needs-changes")}
         if passers and against:

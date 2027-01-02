@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
 """grok-review - run Grok as an external second opinion on a task's change and record the verdict.
 
-Grok is a cross-vendor reviewer, never an implementer and never the cross-model pass. This helper runs it
-headless over a task's diff and records a Review node with reviewer 'grok', which the DONE gate then reads:
-on a bigger task a current external review must exist, and a Grok dissent blocks until addressed or waived
-(see the public wf done --allow-external-dissent). The verdict Grok returns is data; this helper exits 0
-once the review is recorded, whatever the verdict, and nonzero only when it could not run or record.
-
-How it stays honest and cheap:
+Grok is a cross-vendor reviewer, never an implementer and never the cross-model pass. This runs it headless
+over a task's diff and records a Review node with reviewer 'grok', which the DONE gate then reads. The prompt,
+the throwaway checkout, the verdict and the recording are in extreview.py. Here is only what is Grok's own:
 
   Subscription, not credits. It refuses to run if XAI_API_KEY is set, or if the grok session probe shows no
   active session, so a review always bills the signed-in Premium session and never metered API credits. The
@@ -17,56 +13,31 @@ How it stays honest and cheap:
   directory. A lone transient negative is retried before it is trusted, so a flaky check no longer aborts
   a real review.
 
-  A throwaway worktree, not tool-stripping. The review runs in a linked git worktree checked out at the
-  head commit, with grok's cwd set there. Grok reads the real code for context, and anything it writes
-  lands in that worktree, which is removed afterwards; the live working tree is never touched. That is why
-  the review needs no tool removal: the worktree, not a sandbox, is what contains it. Read-only intent is
-  stated in the prompt. Grok is treated like any other hard-to-control peer session, not held to a stricter
-  bar than a Claude peer.
-
-  Inconclusive, never a guess. The verdict is parsed from the reply. A refusal, a timeout or a reply we
-  cannot parse into a known verdict is recorded as 'inconclusive', never a silent pass and never a phantom
-  fail. Read 'inconclusive' for exactly what it is - a recorded attempt. It satisfies the gate's "an external
-  review exists" requirement because the attempt was made and recorded, nothing more. It is NOT a pass, it
-  is NOT a dissent and it is NOT a guaranteed second opinion. An inconclusive external review means the
-  outside reviewer did not return a usable judgement this time, so the change still rests on the in-family
-  cross-model pass alone. Do not read the external gate as a certain verdict.
+  A throwaway worktree, not tool-stripping. Grok's cwd is the throwaway checkout. Grok reads the real code for
+  context. Anything it writes lands in that worktree, which is removed afterwards; the live working tree is
+  never touched. Read-only intent is stated in the prompt. Grok is treated like any other hard-to-control peer
+  session, not held to a stricter bar than a Claude peer.
 
   Shell-heavy diffs are the shape most likely to go inconclusive. That is expected. A shell-and-guard
   diff (quoting, globbing, set -euo pipefail, path-guard logic) tempts the reviewer to verify by tracing or
   running the script, which a read-only bounded run cannot do, so the run tends to spend its whole budget
   converging and time out with no verdict. This was measured, not guessed: the T4 shell diff of about 600
   lines (a bash helper plus a bash guard test) timed out with an empty reply at the time cap under the
-  directive prompt and a six-turn cap, both with and without the shell hint below. The shell-touching prompt
-  (see build_prompt) tells the reviewer to judge the shell by reading it and to return a verdict even where
-  some behavior cannot be fully settled from the diff. That targets the behavior which burns the run, so it
-  may help a lighter shell diff, but it did not make the guard-dense T4 diff finish; treat it as a
-  best-effort mitigation, not a proven fix. For a shell-heavy change the in-family cross-model pass is the
-  substantive gate; the external review is a best-effort extra. An inconclusive on shell is a known and
-  acceptable outcome, not a failure.
-
-  Privacy is the operator's informed call. A review sends the diff and spec to xAI. For a private repo this
-  prints a one-line reminder about the one-time account setting (turn off training on your data); it does
-  not block. A public repo prints nothing. The repo visibility is recorded with the review.
+  directive prompt and a six-turn cap, both with and without the shell hint of build_prompt. For a shell-heavy
+  change the in-family cross-model pass is the substantive gate; the external review is a best-effort extra.
 
 Testable by construction: the guard, the prompt and the verdict parse are pure functions with no I/O, so
 they are unit-tested without calling Grok or touching a repo.
 """
-import argparse
-import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
-WF = os.path.join(os.path.dirname(os.path.realpath(__file__)), "wf")  # the wf CLI of this plugin
-
-VALID_VERDICTS = ("pass", "fail", "needs-changes", "inconclusive")
-DISSENT = ("fail", "needs-changes")
-_SHELL_EXTS = (".sh", ".bash", ".zsh", ".ksh")
-_SHELL_SHEBANG_TOKENS = ("bash", "/sh", " sh", "zsh", "dash", "ksh", "/env sh")
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import extreview  # noqa: E402
+from extreview import build_prompt, diff_touches_shell, parse_verdict  # noqa: E402,F401
 
 
 def credits_guard(env, probe):
@@ -126,282 +97,6 @@ def session_check_with_retry(probe, attempts=3, sleep_fn=None, warm=None):
     return (rc, out)
 
 
-def diff_touches_shell(diff):
-    """Whether the unified diff adds or changes shell. Pure. True when a changed file is a shell script by
-    extension, or an added line is a shell shebang. Shell-and-guard diffs are the shape most prone to time
-    out to inconclusive: their quoting, globbing and path-guard logic tempts a reviewer to trace or run the
-    script step by step rather than read it, which a read-only bounded run cannot do, so the prompt gets a
-    focused static-review hint when this is true."""
-    for raw in (diff or "").splitlines():
-        line = raw.strip()
-        if line.startswith(("diff --git ", "+++ ", "--- ")) and line.endswith(_SHELL_EXTS):
-            return True
-        if raw.startswith("+") and not raw.startswith("+++"):
-            body = raw[1:].strip().lower()
-            if body.startswith("#!") and any(tok in body for tok in _SHELL_SHEBANG_TOKENS):
-                return True
-    return False
-
-
-def usage_section(usage):
-    """The part of the prompt that says who uses the product and what therefore counts as a finding. Pure.
-    A reviewer that does not know the real usage invents one, so with no usage text the prompt says that it
-    is missing and still holds every finding to a real situation."""
-    usage = (usage or "").strip() or (
-        "(no usage description was provided; work out from the spec and the diff who uses this and how. Do "
-        "not assume a user or an environment they give no sign of)")
-    return (
-        "=== WHO USES THIS AND HOW ===\n"
-        f"{usage}\n\n"
-        "Read that first, because it decides what counts. A finding is either a wrong result in real use or "
-        "a stated criterion or project rule the change does not meet. For a wrong result, name who the user is, what they do "
-        "and what goes wrong for them. If you cannot name a situation that really happens in this usage, do "
-        "not report it. Do not invent inputs, users or environments to make the change break. Do not ask for "
-        "limits, guards or tests for cases outside this usage. Hostile input counts only where the usage "
-        "includes attackers or untrusted input, as on a public server. A restriction that blocks something "
-        "these users ordinarily do is a defect.\n\n")
-
-
-def build_prompt(spec, diff, usage=""):
-    """The review instruction given to Grok. Pure. It states the read-only intent, hands over the spec
-    plus the diff and fixes the reply format so the verdict can be parsed without server-enforced structured
-    output (unavailable on the Cursor-managed backend). It is deliberately directive. The diff and spec
-    below are the whole task, so the reviewer is told to answer from them and to treat reading files in the
-    worktree as a rare exception, not the default. Left to explore a full checkout the headless run wanders
-    and hits the turn or time cap before it answers; keeping it focused on the diff is what lets a real
-    verdict return within the cap instead of timing out to inconclusive.
-
-    When the diff touches shell it adds a focused static-review hint. A shell-and-guard diff (quoting,
-    globbing, set -euo pipefail, path-guard logic) tempts the reviewer to verify by tracing or running the
-    script, which a read-only bounded run cannot do, so the run spends its whole budget converging and
-    emits no verdict. The hint tells the reviewer to judge the shell by reading it and to return a verdict
-    even where some behavior cannot be fully settled from the diff alone. This targets the behavior that
-    burns the run, but it is a best-effort mitigation, not a proven fix: it did not make the measured T4
-    guard diff finish, so shell stays the shape most likely to go inconclusive (see the module docstring)."""
-    spec = (spec or "").strip() or "(no written spec was provided; judge the change on its own merits)"
-    shell_hint = ""
-    if diff_touches_shell(diff):
-        shell_hint = (
-            "This change includes shell. Review the shell by reading it. Reason statically about quoting, "
-            "word splitting, globbing, set -euo pipefail, exit status and the path-guard logic straight "
-            "from the diff. Do NOT try to run the scripts or trace them by executing commands. This is a "
-            "read-only review so you cannot run them. Attempting to run or step through them will burn your "
-            "turns and your time without producing a verdict, which is the common way a shell review ends "
-            "with no answer. Where a shell behavior cannot be fully settled by reading, note that in one "
-            "line of the summary and still return your verdict now.\n\n")
-    return (
-        "You are an independent code reviewer from outside the team. Review the change below and return a "
-        "verdict. Everything you need is in this prompt. The spec and the full unified diff are included, so "
-        "answer from them directly. Do NOT explore or index the repository. Do NOT read files unless a "
-        "specific line of the diff cannot be judged without one precise file; if so, open at most one or two "
-        "named files and no more. Spend your effort on the verdict, not on browsing. This is a read-only "
-        "review. Do not modify, create or delete any file. Do not run commands that change state.\n\n"
-        "Judge whether the change is correct for the people who use it and whether it meets its spec. Look for "
-        "real defects: logic errors, ordinary cases it misses, a criterion the spec states but the code does "
-        "not meet and a test that does not prove the criterion it is for. Decide quickly and reply.\n\n"
-        f"{usage_section(usage)}"
-        f"{shell_hint}"
-        "=== SPEC AND ACCEPTANCE CRITERIA ===\n"
-        f"{spec}\n\n"
-        "=== UNIFIED DIFF UNDER REVIEW ===\n"
-        f"{diff}\n\n"
-        "=== HOW TO REPLY ===\n"
-        "Reply with your findings first, then end with a single JSON object on its own line with nothing "
-        "after it, of the form:\n"
-        '{\"verdict\": \"pass|fail|needs-changes\", \"summary\": \"one or two sentences\", '
-        '\"findings\": [{\"severity\": \"high|medium|low\", \"location\": \"file:symbol\", '
-        '\"issue\": \"what is wrong and why\", '
-        '\"situation\": \"who does what and what they get, or the criterion or rule that is not met\"}]}\n'
-        "Use \"pass\" only if you would sign off as is. Use \"needs-changes\" for fixable issues and "
-        "\"fail\" for a change that should not land. Report every finding you are confident of. Return the "
-        "JSON object in this run; do not defer or ask follow-up questions."
-    )
-
-
-def _json_block(text):
-    """The slice from the first '{' to the last '}', or '' if there is no plausible object. Lets us pull a
-    JSON object out of a reply that wraps it in prose."""
-    i = (text or "").find("{")
-    j = (text or "").rfind("}")
-    return text[i:j + 1] if i != -1 and j > i else ""
-
-
-def parse_verdict(text):
-    """(verdict, summary, findings) from Grok's reply. A reply we cannot parse into a known verdict is
-    'inconclusive', never a guessed pass or fail. Pure. findings is a JSON string or the raw reply."""
-    text = text or ""
-    for chunk in (text.strip(), _json_block(text)):
-        if not chunk:
-            continue
-        try:
-            obj = json.loads(chunk)
-        except Exception:
-            continue
-        if isinstance(obj, dict) and "verdict" in obj:
-            v = str(obj.get("verdict", "")).strip().lower()
-            summary = str(obj.get("summary", "")).strip()
-            findings = json.dumps(obj.get("findings", [])) if obj.get("findings") is not None else ""
-            if v in VALID_VERDICTS:
-                return v, summary, findings
-            return "inconclusive", summary, chunk
-    return "inconclusive", "", text.strip()[:2000]
-
-
-def _run(cmd, cwd=None, timeout=None, stdin_text=None):
-    return subprocess.run(cmd, cwd=cwd, timeout=timeout, input=stdin_text,
-                          capture_output=True, text=True)
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(
-        prog="grok-review",
-        description="Run Grok as an external second opinion on a task's change and record the verdict.")
-    ap.add_argument("--task", required=True, help="the work-state task id the review is OF")
-    ap.add_argument("--repo", default=".", help="path to the git repo under review (default: cwd)")
-    ap.add_argument("--base", required=True, help="base ref of the change (diff is base..head)")
-    ap.add_argument("--head", default="HEAD", help="head ref of the change (default: HEAD)")
-    ap.add_argument("--spec-file", help="file with the spec and acceptance criteria to judge against")
-    ap.add_argument("--usage-file",
-                    help="file saying who uses the product, for what and how; findings are held to it")
-    ap.add_argument("--private", action="store_true",
-                    help="the repo is private: print the one-time training-off reminder (does not block)")
-    ap.add_argument("--max-turns", type=int, default=6,
-                    help="cap Grok's agentic turns so a headless run cannot wander off the diff (default 6 "
-                         "because the diff and spec are in the prompt, so a focused review needs few turns)")
-    ap.add_argument("--timeout", type=int, default=600, help="seconds before the Grok run is abandoned")
-    ap.add_argument("--grok", default=None, help="path to the grok CLI (default: found on PATH)")
-    ap.add_argument("--wf", default=None, help="path to the wf CLI (default: the one of this plugin)")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="build the diff and prompt and print the plan, without calling Grok or wf")
-    args = ap.parse_args(argv)
-
-    repo = os.path.abspath(args.repo)
-    grok = args.grok or shutil.which("grok")
-    wf = args.wf or WF
-
-    # No-credits guard first, so we never spend metered credits by accident. The session probe is a fast, non
-    # agentic `grok models` login check retried on a transient negative, so a lone flaky check does not abort
-    # a review that has a live session. The old agentic `grok whoami` probe was slow and working-directory
-    # sensitive, so it stalled and false-negatived inside the fresh review worktree; this one does not.
-    ok, reason = credits_guard(
-        os.environ,
-        lambda: session_check_with_retry(lambda: _session_probe(grok), sleep_fn=time.sleep))
-    if not ok and not args.dry_run:
-        print(f"grok-review: refusing to run. {reason}", file=sys.stderr)
-        return 2
-
-    # The diff under review.
-    diff_proc = _run(["git", "-C", repo, "diff", f"{args.base}..{args.head}"])
-    if diff_proc.returncode != 0:
-        print(f"grok-review: could not compute the diff {args.base}..{args.head}: "
-              f"{diff_proc.stderr.strip()}", file=sys.stderr)
-        return 1
-    diff = diff_proc.stdout
-    if not diff.strip():
-        print(f"grok-review: the diff {args.base}..{args.head} is empty; nothing to review.",
-              file=sys.stderr)
-        return 1
-
-    spec = ""
-    if args.spec_file:
-        with open(args.spec_file, encoding="utf-8", errors="replace") as fh:
-            spec = fh.read()
-    usage = ""
-    if args.usage_file:
-        with open(args.usage_file, encoding="utf-8", errors="replace") as fh:
-            usage = fh.read()
-    if not usage.strip():
-        print("grok-review: NOTE no usage description (--usage-file), so the reviewer has to infer who uses "
-              "this. Check its findings against the real usage before acting on them.", file=sys.stderr)
-    prompt = build_prompt(spec, diff, usage)
-
-    if args.private:
-        print("grok-review: NOTE this repo is private, so the diff and spec go to xAI. One-time setting: "
-              "turn off training on your data in the xAI account. This is a reminder, not a block.",
-              file=sys.stderr)
-
-    if args.dry_run:
-        print(f"[dry-run] repo={repo} task={args.task} diff={args.base}..{args.head} "
-              f"({len(diff.splitlines())} diff lines)")
-        print(f"[dry-run] grok={grok} wf={wf} max-turns={args.max_turns} timeout={args.timeout}")
-        print("[dry-run] prompt follows:\n")
-        print(prompt)
-        return 0
-
-    if not grok:
-        print("grok-review: the grok CLI was not found on PATH (--grok to point at it).", file=sys.stderr)
-        return 1
-
-    # A throwaway worktree at the head commit. Grok reads the real code there; anything it writes is thrown
-    # away with the worktree, so the live tree is never touched and no tool removal is needed.
-    verdict, summary, findings = "inconclusive", "", ""
-    wt = tempfile.mkdtemp(prefix="grok-review-wt-")
-    added = False
-    try:
-        add = _run(["git", "-C", repo, "worktree", "add", "--detach", wt, args.head])
-        if add.returncode != 0:
-            print(f"grok-review: could not create the review worktree: {add.stderr.strip()}",
-                  file=sys.stderr)
-            return 1
-        added = True
-        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as pf:
-            pf.write(prompt)
-            prompt_path = pf.name
-        try:
-            run = _run([grok, "--prompt-file", prompt_path, "--output-format", "plain",
-                        "--max-turns", str(args.max_turns), "--permission-mode", "dontAsk",
-                        "--disable-web-search", "--no-subagents", "--no-memory"],
-                       cwd=wt, timeout=args.timeout)
-            if run.returncode != 0:
-                print(f"grok-review: grok exited {run.returncode}; recording inconclusive. "
-                      f"stderr: {run.stderr.strip()[:300]}", file=sys.stderr)
-                verdict, summary, findings = "inconclusive", "grok run failed", run.stderr.strip()[:2000]
-            else:
-                verdict, summary, findings = parse_verdict(run.stdout)
-        except subprocess.TimeoutExpired:
-            print(f"grok-review: grok timed out after {args.timeout}s; recording inconclusive.",
-                  file=sys.stderr)
-            verdict, summary, findings = "inconclusive", "grok timed out", ""
-        finally:
-            os.unlink(prompt_path)
-    finally:
-        if added:
-            _run(["git", "-C", repo, "worktree", "remove", "--force", wt])
-        shutil.rmtree(wt, ignore_errors=True)
-
-    # Record the Review through wf, in the repo so the product resolves correctly. The verdict is data; a
-    # dissent is surfaced here but acted on only by the DONE gate.
-    note = summary or "(no summary)"
-    if findings:
-        note = f"{note} | findings: {findings}"
-    note = f"[{'private' if args.private else 'public'} diff {args.base}..{args.head}] {note}"
-    rec = _run([wf, "review", "--task", args.task, "--reviewer", "grok",
-                "--verdict", verdict, "--findings", note[:4000]], cwd=repo)
-    if rec.returncode != 0:
-        print(f"grok-review: recorded the verdict '{verdict}' but wf review failed: "
-              f"{rec.stderr.strip()}", file=sys.stderr)
-        return 1
-
-    print(f"grok-review: task '{args.task}' external review recorded: {verdict}.")
-    if summary:
-        print(f"  {summary}")
-    if verdict == "inconclusive":
-        print("  inconclusive means a recorded attempt, not a verdict. The outside reviewer did not return "
-              "a usable judgement this time. It satisfies the gate's requirement that an external review "
-              "exists, nothing more. It is not a pass, not a dissent and not a guaranteed second opinion, "
-              "so do not read the external gate as a certain verdict. Re-run for a real opinion.")
-        if diff_touches_shell(diff):
-            print("  this diff is shell-heavy, which is the shape most likely to go inconclusive. A shell "
-                  "and guard diff tempts the reviewer to verify by tracing or running the script, which a "
-                  "read-only bounded run cannot do, so the run often spends its whole budget and returns no "
-                  "verdict. A re-run may still land one. For a change like this the in-family cross-model "
-                  "pass is the substantive gate; treat the external review as a best-effort extra.")
-    if verdict in DISSENT:
-        print(f"  this is a dissent: the DONE gate will refuse until it is addressed or waived with "
-              f"wf done --allow-external-dissent --reason.")
-    return 0
-
-
 def _session_probe(grok, timeout=30):
     """Liveness of the signed-in grok session, as (rc, out) for the guard. It returns (0, banner) when
     logged in, else (1, ""). It runs `grok models`, which prints "You are logged in with grok.com." and
@@ -410,10 +105,61 @@ def _session_probe(grok, timeout=30):
     if not grok:
         return (1, "")
     try:
-        p = _run([grok, "models"], timeout=timeout)
+        p = extreview.run([grok, "models"], timeout=timeout)
     except Exception:
         return (1, "")
     return (0, p.stdout) if session_is_live(p.returncode, p.stdout) else (1, "")
+
+
+class Grok(extreview.Reviewer):
+    name = "grok"
+    vendor = "xAI"
+    training_setting = "the xAI account"
+
+    def add_arguments(self, ap):
+        ap.add_argument("--max-turns", type=int, default=6,
+                        help="cap Grok's agentic turns so a headless run cannot wander off the diff (default 6 "
+                             "because the diff and spec are in the prompt, so a focused review needs few turns)")
+
+    def limits(self, args):
+        return f"max-turns={args.max_turns} "
+
+    def check(self, program):
+        return credits_guard(
+            os.environ,
+            lambda: session_check_with_retry(lambda: _session_probe(program), sleep_fn=time.sleep))
+
+    def ask(self, program, prompt, checkout, args):
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as pf:
+            pf.write(prompt)
+        try:
+            run = extreview.run_reviewer([program, "--prompt-file", pf.name, "--output-format", "plain",
+                                          "--max-turns", str(args.max_turns), "--permission-mode", "dontAsk",
+                                          "--disable-web-search", "--no-subagents", "--no-memory"],
+                                         cwd=checkout, timeout=args.timeout)
+        except subprocess.TimeoutExpired:
+            print(f"grok-review: grok timed out after {args.timeout}s; recording inconclusive.", file=sys.stderr)
+            return "inconclusive", "grok timed out", ""
+        finally:
+            os.unlink(pf.name)
+        if run.returncode != 0:
+            print(f"grok-review: grok exited {run.returncode}; recording inconclusive. "
+                  f"stderr: {run.stderr.strip()[:300]}", file=sys.stderr)
+            return "inconclusive", "grok run failed", run.stderr.strip()[:2000]
+        return parse_verdict(run.stdout)
+
+    def about_inconclusive(self, diff):
+        if not diff_touches_shell(diff):
+            return ""
+        return ("this diff is shell-heavy, which is the shape most likely to go inconclusive. A shell "
+                "and guard diff tempts the reviewer to verify by tracing or running the script, which a "
+                "read-only bounded run cannot do, so the run often spends its whole budget and returns no "
+                "verdict. A re-run may still land one. For a change like this the in-family cross-model "
+                "pass is the substantive gate; treat the external review as a best-effort extra.")
+
+
+def main(argv=None):
+    return extreview.main(Grok(), argv)
 
 
 if __name__ == "__main__":

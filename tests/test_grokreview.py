@@ -251,6 +251,17 @@ class TestParseVerdict(unittest.TestCase):
         self.assertEqual(v, "pass")
         self.assertEqual(s, "looks good")
 
+    def test_braces_before_the_verdict_do_not_hide_it(self):
+        final = '{"verdict": "needs-changes", "summary": "s", "findings": [{"issue": "returns {}"}]}'
+        for before in ("The API can return `{}` here.\n", "if (x) { y(); }\n", 'It sends {"a": 1}.\n', "{ open\n",
+                       '{"verdict": "pass", "summary": "a first thought"}\n', '{"verdict": "pass|fail"}\n'):
+            v, s, f = gr.parse_verdict(before + final + "\n")
+            self.assertEqual((v, s, json.loads(f)), ("needs-changes", "s", [{"issue": "returns {}"}]), before)
+
+    def test_a_verdict_inside_a_finding_is_not_the_verdict(self):
+        v, _, _ = gr.parse_verdict('{"verdict": "fail", "findings": [{"issue": "x", "verdict": "pass"}]}')
+        self.assertEqual(v, "fail")
+
     def test_needs_changes(self):
         v, _, _ = gr.parse_verdict('{"verdict": "needs-changes", "summary": "fix the edge case"}')
         self.assertEqual(v, "needs-changes")

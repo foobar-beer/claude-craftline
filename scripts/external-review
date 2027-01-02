@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""external-review - run the outside reviewer of your choice on a task's change.
+
+This is the command the lead calls. It picks the reviewer and hands every other flag to its script, codex-review
+or grok-review. The choice decides which company gets the diff, so it is never changed silently: when the chosen
+reviewer cannot run, this says so and how to choose the other one.
+"""
+import argparse
+import os
+import runpy
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SETTING = "CRAFTLINE_EXTERNAL_REVIEWER"
+VENDORS = {"codex": "OpenAI", "grok": "xAI"}
+DEFAULT = "codex"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="external-review", add_help=False, allow_abbrev=False)
+    ap.add_argument("--reviewer")
+    args, rest = ap.parse_known_args(argv)
+    name = (args.reviewer or os.environ.get(SETTING) or DEFAULT).strip().lower()
+    if name not in VENDORS:
+        print(f"external-review: there is no reviewer '{name}'. Use codex or grok, with --reviewer or with the "
+              f"variable {SETTING}.", file=sys.stderr)
+        return 2
+    if "-h" in rest or "--help" in rest:
+        print(f"usage: external-review [--reviewer codex|grok] and the flags of the chosen reviewer\n\n"
+              f"The default is {DEFAULT}. The variable {SETTING} changes it and --reviewer wins over the "
+              f"variable.\nChosen now: {name}\n")
+    code = runpy.run_path(os.path.join(HERE, f"{name}-review"))["main"](rest)
+    if code == 2:
+        other = next(n for n in VENDORS if n != name)
+        print(f"external-review: {name} did not review this change and nothing was sent. To use {other} instead, "
+              f"add --reviewer {other} or set {SETTING}={other}. The diff then goes to {VENDORS[other]}.",
+              file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

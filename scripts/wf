@@ -603,16 +603,14 @@ def cmd_done(args):
         diff_text = fh.read()
     diff_findings = wfgate.scan_diff(diff_text)
 
-    # A bigger task (flagged high-risk, or a diff over the threshold) must carry a current external second
-    # opinion, and an external dissent is waivable with --allow-external-dissent. Both are decided by the
-    # pure gate; the CLI only supplies the inputs and records any waiver that is used.
+    # A bigger task (see wfgate.is_bigger_task) must carry a current external second opinion. An external
+    # dissent is waivable with --allow-external-dissent. Both are decided by the pure gate; the CLI only
+    # supplies the inputs and records any waiver that is used.
     high_risk = str(task.get("highRisk", "")).strip().lower() in ("true", "1", "yes")
     bigger = wfgate.is_bigger_task(diff_text, high_risk, args.bigger_threshold)
     allow_ext = getattr(args, "allow_external_dissent", False)
-    latest_reviews = wfgate._latest_by_reviewer(reviews)
-    ext_dissent = [r for r in latest_reviews.values()
-                   if wfgate.is_external_reviewer(r.get("reviewer"))
-                   and r.get("verdict") in ("fail", "needs-changes")]
+    ext_latest = wfgate.external_verdicts(reviews)
+    ext_dissent = [r for r in ext_latest if r.get("verdict") in ("fail", "needs-changes")]
     ext_waived = bool(ext_dissent) and allow_ext
 
     # The diff floor is a heuristic, not a correctness gate. --allow-markers waives it for this task, but
@@ -699,7 +697,6 @@ def cmd_done(args):
     if not ok:
         return _die(msg)
     scan_note = f"diff markers waived ({len(diff_findings)})" if waived else "diff clean"
-    ext_latest = [r for r in latest_reviews.values() if wfgate.is_external_reviewer(r.get("reviewer"))]
     ext_note = ""
     if ext_latest:
         verdicts = ", ".join(f"{r.get('reviewer')}={r.get('verdict')}" for r in ext_latest)
@@ -1233,11 +1230,13 @@ def build_parser():
 
     r = sub.add_parser("review", help="record a review verdict")
     r.add_argument("--task", required=True)
-    r.add_argument("--reviewer", required=True, help="reviewing model id, or grok")
+    r.add_argument("--reviewer", required=True,
+                   help="reviewing model id, or codex or grok for an external reviewer")
     r.add_argument("--verdict", required=True, choices=["pass", "fail", "needs-changes", "inconclusive"],
                    help="inconclusive records an external reviewer that refused or returned an "
                         "unparseable reply: it is not a pass and not a dissent, but it is a recorded "
-                        "attempt that satisfies a bigger task's external-review requirement")
+                        "attempt that satisfies a bigger task's external-review requirement. It does not clear an "
+                        "earlier dissent of the same reviewer")
     r.add_argument("--implementer",
                    help="fallback only: the model that implemented the work. The gate prefers the task's "
                         "own implementerModel (set by the implementer at wf start --model); pass this only "
@@ -1338,9 +1337,9 @@ def build_parser():
                          "dissenting verdicts and the waiver reason are recorded as Evidence on the task.")
     dn.add_argument("--bigger-threshold", dest="bigger_threshold", type=int,
                     default=wfgate.DEFAULT_BIGGER_TASK_LINES,
-                    help=f"added-line count above which a task counts as bigger and needs a current "
-                         f"external review (default {wfgate.DEFAULT_BIGGER_TASK_LINES}; a high-risk task "
-                         f"is always bigger)")
+                    help=f"added lines above which a task counts as bigger and needs a current external "
+                         f"review, documentation (.md, .rst, .txt, .adoc) not counted (default "
+                         f"{wfgate.DEFAULT_BIGGER_TASK_LINES}; a high-risk task is always bigger)")
     dn.add_argument("--allow-stale-merge", dest="allow_stale_merge", action="store_true",
                     help="waive the fresh-merge-check requirement for this task (needs --reason). A "
                          "non-empty diff normally needs a recorded merge-check that passed against current "

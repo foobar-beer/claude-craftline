@@ -15,7 +15,7 @@ authoring and the reading audit to plainvoice when it is installed.
 
 - **A gated DONE.** `wf done` refuses to mark a task done unless every acceptance criterion has evidence,
   the diff scan is clean, the tests pass on the merge with `origin/main` and a passing review from a different
-  model exists. On a bigger or high-risk task it also requires an external second opinion. A refusal writes
+  model exists. On a bigger or high-risk task it also requires a second opinion from Codex or Grok. A refusal writes
   nothing and lists every gap.
 - **Cross-model review.** The implementer and the reviewer run on different model families, so the passing
   review is a genuine second read rather than the author grading their own work.
@@ -31,6 +31,8 @@ authoring and the reading audit to plainvoice when it is installed.
 
 - [neoize](https://github.com/foobar-beer/claude-neoize) 0.18.0 or newer, which runs the knowledge graph
   craftline keeps its tasks in.
+- For bigger tasks the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) with a ChatGPT sign-in or the Grok
+  CLI with a signed-in session. See [The outside review](#the-outside-review).
 - plainvoice (optional), for the writing path. Craftline's core works without it; only the content
   commands need it, which skip cleanly when it is absent.
 
@@ -128,6 +130,49 @@ In a repository without a remote use the local branch, for example `--base main`
 then.
 
 The `wf_done` tool has neither `--repo` nor `--base` and cannot skip the check. In these cases use the command.
+
+### The outside review
+
+A bigger task needs a review from another company's model before `wf done`. Codex does it by default:
+
+```
+<craftline>/scripts/external-review --task <id> --repo <repo> \
+  --base "$(git -C <repo> merge-base origin/main <branch>)" \
+  --head <branch> --spec-file <spec> --usage-file <usage>
+```
+
+`/craftline:init-stream` gives the lead the full path. When `wf done` misses the review it prints the path too.
+
+**The diff, the spec and the usage text leave your machine.** With Codex they go to OpenAI, with Grok to xAI. The
+reviewer can also read the other files of the repository. For a private repository turn off training on your data
+in your account there.
+
+To use Grok, add the variable to `env` in `~/.claude/settings.json` or pass `--reviewer grok` for one review:
+
+```json
+{ "env": { "CRAFTLINE_EXTERNAL_REVIEWER": "grok" } }
+```
+
+If the chosen reviewer is not installed or not signed in, the command says so and sends nothing. It never switches
+to the other one by itself.
+
+A review uses your subscription and never an API key. For Codex run `codex login` once and sign in with ChatGPT.
+An `OPENAI_API_KEY` in your environment is not passed on. The review uses the sign-in that your own `codex`
+uses. Nothing else from your `config.toml` applies, so choose a model with `--model`. The reasoning effort is
+`high` and `--effort` changes it. Your own `~/.codex/AGENTS.md` still applies. When your plan's limit is used
+up, ChatGPT can go on with credits you bought for that account. Without them the review ends as inconclusive.
+
+The review runs in a throwaway checkout and records `pass`, `fail`, `needs-changes` or `inconclusive`. The last
+one means that no verdict came back, for example after a timeout. It satisfies the gate but it is not a pass. It
+does not clear an earlier `fail` or `needs-changes` of the same reviewer. That one holds the gate until the
+reviewer passes the change or you waive it with `wf done --allow-external-dissent --reason`.
+
+You can stop a review with Ctrl-C or by ending its task. Codex or Grok stops with it, the checkout is removed
+and nothing is recorded. Only `kill -9` prevents the cleanup.
+
+A task is bigger when its diff adds more than 150 lines outside documentation. Files ending in `.md`, `.rst`, `.txt`
+or `.adoc` count as documentation, except `requirements*.txt` and `CMakeLists.txt`. That includes the Markdown of
+commands and skills. `wf task --high-risk` requires the review whatever the size.
 
 ### Who approves a deferral
 

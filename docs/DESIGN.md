@@ -132,20 +132,45 @@ Role: an independent cross-vendor second opinion, never an implementer. An exter
 the DONE gate on its own; the cross-model pass stays within the Claude family. The external verdict is
 recorded and, on a bigger task, cannot be silently skipped.
 
-Craftline ships one external-reviewer adapter (`scripts/grok-review`) as the default. The gate surface is
-vendor-neutral, so a different or additional external reviewer later needs no gate change. The adapter runs
-the reviewer against the real diff and spec in a throwaway git worktree, parses the verdict from the reply
-(pass, fail, needs-changes or inconclusive), then records a Review. A refusal, a timeout or an unparseable
-reply is recorded as inconclusive, never a silent pass and never a phantom fail. Inconclusive is a recorded
-attempt and nothing more. It satisfies the "an external review exists" requirement, but it is not a pass, not
-a dissent and not a guaranteed second opinion, so a change behind an inconclusive external review still rests
-on the in-family cross-model pass alone. The adapter keeps the run bounded so a real verdict is the common
-case rather than a timeout. The diff and spec go in the prompt, the prompt tells the reviewer to answer from
-them instead of exploring the checkout and the agentic turn cap is low, so the reviewer finishes and replies
-inside the time cap on a normal task diff. The usage text goes in with `--usage-file`, ahead of the spec. It
-holds the external findings to the same rule.
+The lead calls one command, `scripts/external-review`. It picks the reviewer and runs the script of that
+vendor. `scripts/codex-review` is the default and sends the diff to OpenAI. `scripts/grok-review` sends it to xAI.
+`CRAFTLINE_EXTERNAL_REVIEWER=grok` or `--reviewer grok` chooses Grok. A reviewer that is missing or signed out is
+reported together with the way to choose the other one. It is never replaced silently, because that would send the
+code to another company. The gate does not know the vendors, so another reviewer needs no change there.
 
-Shell-heavy diffs are the exception. The adapter is honest about it. A shell-and-guard change (quoting,
+Both scripts share `scripts/extreview.py`. It runs the reviewer against the real diff and spec in a throwaway
+git worktree, parses the verdict from the reply (pass, fail, needs-changes or inconclusive), then records a
+Review. A refusal, a timeout, a crash or an unparseable reply is recorded as inconclusive, never a silent pass
+and never a phantom fail. Inconclusive is a recorded attempt and nothing more. It satisfies the "an external
+review exists" requirement, but it is not a pass, not a dissent and not a guaranteed second opinion, so a change
+behind an inconclusive external review still rests on the in-family cross-model pass alone. An inconclusive run
+says nothing about the change, so it does not replace an earlier verdict of the same reviewer. A fail or
+needs-changes before it holds the gate until a later pass of that reviewer or a waiver. The usage text goes in
+with `--usage-file`, ahead of the spec. It holds the external findings to the same rule.
+
+A review runs on the owner's subscription and never on metered API credits. `grok-review` refuses while
+`XAI_API_KEY` is set or no session is signed in. `codex-review` removes `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`
+and every variable that starts with `OPENAI_` from the environment of Codex, because `codex exec` uses a key, a
+token or a workload identity from there before the stored sign-in. Then it refuses unless `codex login status`
+reports a ChatGPT sign-in. It ignores the user's `config.toml`, which can name a provider with its own key. The
+one setting it keeps is `cli_auth_credentials_store`, so the review uses the sign-in of the user's own `codex`
+and never an old one in another place. A configuration that an administrator put in `/etc/codex` stays in force.
+
+A review that is stopped with SIGTERM, SIGHUP or Ctrl-C ends the reviewer with everything it started, removes
+the checkout and records nothing. The end of the shell that waits for it counts as a stop too, because a stop
+can reach only that shell. To let a review outlive its shell, start it with `nohup` or as a background task of
+Claude Code. A plain `&` in an interactive shell is not enough. SIGKILL cannot be caught. Sent to the process
+group it ends the reviewer and leaves the checkout registered, which `git worktree prune` clears once the folder
+is gone. Sent only to the review process it leaves the reviewer running until it is finished.
+
+Codex runs in its read-only sandbox, may read the files around the diff and answers in a fixed JSON form. Its
+reasoning effort is `high` unless `--effort` says otherwise. In a trial with the default of the model it hardly
+reasoned and missed a known bug.
+
+Grok has a low cap on its turns. Its prompt therefore tells it to answer from the diff and the spec instead of
+exploring the checkout, so that it finishes inside the time cap on a normal task diff.
+
+Shell-heavy diffs are the exception for Grok. The adapter is honest about it. A shell-and-guard change (quoting,
 globbing, `set -euo pipefail`, path-guard logic) tempts the reviewer to verify by tracing or running the
 script, which a read-only bounded run cannot do, so the run tends to spend its whole budget and time out
 with no verdict. This is measured, not assumed: the T4 shell diff of about 600 lines (a bash helper plus a
@@ -159,9 +184,12 @@ shapes. An inconclusive there is a known and acceptable outcome rather than a to
 change the in-family cross-model pass is the substantive gate; the external review stays a best-effort
 extra.
 
-Trigger: a diff over a configurable line threshold, or a task flagged high-risk. Small tasks skip the
-external step, so cost and external exposure track the stakes. Sending a diff to an outside vendor is the
-operator's informed call, configured once, not a per-task gate.
+Trigger: a diff that adds more lines than a configurable threshold, or a task flagged high-risk. Added lines in
+documentation do not count. Documentation is every file ending in `.md`, `.rst`, `.txt` or `.adoc`, except
+`requirements*.txt` and `CMakeLists.txt`. The rule looks at the extension only, so a command in `commands/*.md`
+or a skill in `skills/*/SKILL.md` is documentation too. The high-risk flag is the way to require a review for
+those. Small tasks skip the external step, so cost and external exposure track the stakes. Sending a diff to an
+outside vendor is the operator's informed call, configured once, not a per-task gate.
 
 ## 7. The boundary: craftline, neoize, plainvoice
 
