@@ -277,7 +277,8 @@ assert_resume() {
         echo "  resume failed: create did not reuse the existing branch" >&2
         return 1
     fi
-    if ! git -C "$w2" log --oneline | grep -q "rtask: add r.txt"; then
+    # Without -q, because grep would stop at the first match and pipefail would count git's SIGPIPE as a failure.
+    if ! git -C "$w2" log --oneline | grep "rtask: add r.txt" >/dev/null; then
         echo "  resume failed: the reused worktree is missing the branch commit" >&2
         ok=1
     fi

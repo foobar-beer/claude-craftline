@@ -4,6 +4,7 @@
 
 - A project that runs its own graph or names its own container in `.neoize/project.json` now gets the list of open tasks at session start, the stop reminder, the tasks in the compaction summary and the completion gate of the implementer. These hooks asked the shared graph, where such a project has no tasks. Nothing changes for a project on the shared graph.
 - The count of compactions goes to the same graph, so `wf export` and `wf backup` include it.
+- `scripts/impl-worktree.sh remove` no longer says now and then that an existing worktree is not registered.
 
 ## 0.4.0
 
